@@ -200,6 +200,10 @@ const hud = createHUD({
     hud.renderMissionList(missions.missions, null, missions.getCompleted());
     hud.showToast("GPS route cleared", 1600);
   },
+  onTeleportCoords: (x, y, snapRoad) => {
+    audio.unlock();
+    teleportToCoords(x, y, snapRoad);
+  },
 });
 
 function switchVehicle(nextIdx, keepPosition = true) {
@@ -310,6 +314,31 @@ async function teleportToSpot(spotId) {
   activePhysics.applyToObject(activeVisual.root);
   cameraRig.snap();
   hud.showToast(`Teleported to ${pose.spot.label}`, 2000);
+}
+
+async function teleportToCoords(x, y, snapRoad = false) {
+  if (!world || !activePhysics || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  const curYaw = activePhysics.state.yaw || 0;
+  const pose = snapRoad
+    ? world.snapToNearestStreet(x, y, curYaw)
+    : { x, y, yaw: curYaw, streetName: world.getStreetName(x, y) };
+  await world.streamAt(pose.x, pose.y, true);
+  activePhysics.resetTo(pose);
+  if (activeSpec.category === "wheeled" && world.collision?.getGroundHeight) {
+    activePhysics.state.alt = world.collision.getGroundHeight(pose.x, pose.y);
+  } else if (activeSpec.category === "drone") {
+    const p = world.collision?.probe?.(pose.x, pose.y, 1, 0);
+    activePhysics.state.alt = Math.max(16, (p?.inside ? p.roofH : 0) + 12);
+  }
+  const info = world.getStreetInfo(pose.x, pose.y);
+  currentStreet = info.name;
+  currentSpeedLimit = info.speedLimitMph;
+  activePhysics.applyToObject(activeVisual.root);
+  cameraRig.snap();
+  hud.showToast(
+    `Jumped to X=${Math.round(pose.x)}, Y=${Math.round(pose.y)} (${currentStreet})`,
+    2200,
+  );
 }
 
 function resetCurrentVehicle() {
@@ -522,6 +551,7 @@ async function boot() {
       switchVehicle,
       toggleCamera,
       teleportToSpot,
+      teleportToCoords,
       getState: () => ({
         vehicle: activeSpec?.id,
         cameraMode: cameraRig.getMode(),

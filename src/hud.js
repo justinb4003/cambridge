@@ -32,12 +32,71 @@ export function createHUD(callbacks) {
   const streetEl = $("streetName");
   const compassEl = $("compassVal");
   const coordsBtn = $("coordsBtn");
+  const coordJumpBox = $("coordJumpBox");
+  const inputJumpX = $("inputJumpX");
+  const inputJumpY = $("inputJumpY");
   let lastCoordText = "";
+  let lastX = 0;
+  let lastY = 0;
+
+  function parseCoordsInputs() {
+    const rawX = (inputJumpX?.value || "").trim();
+    const rawY = (inputJumpY?.value || "").trim();
+    // Support pasting "X=-777, Y=-1800" or "-777, -1800" straight into the X box!
+    const nums = rawX.match(/-?\d+(?:\.\d+)?/g);
+    if (nums && nums.length >= 2 && !rawY) {
+      inputJumpX.value = nums[0];
+      inputJumpY.value = nums[1];
+      return { x: Number(nums[0]), y: Number(nums[1]) };
+    }
+    const x = Number(nums?.[0] ?? rawX);
+    const yMatch = rawY.match(/-?\d+(?:\.\d+)?/);
+    const y = Number(yMatch?.[0] ?? rawY);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { x, y };
+  }
+
+  function submitCoordJump(snapRoad = false) {
+    const parsed = parseCoordsInputs();
+    if (!parsed) {
+      showToast("Enter valid X and Y numbers (e.g. -777, -1800)", 2200);
+      return;
+    }
+    callbacks.onTeleportCoords?.(parsed.x, parsed.y, snapRoad);
+    if (coordJumpBox) coordJumpBox.hidden = true;
+    inputJumpX?.blur();
+    inputJumpY?.blur();
+  }
+
   coordsBtn?.addEventListener("click", () => {
+    if (!coordJumpBox) return;
+    const opening = coordJumpBox.hidden;
+    coordJumpBox.hidden = !opening;
+    if (opening) {
+      if (inputJumpX) inputJumpX.value = String(lastX);
+      if (inputJumpY) inputJumpY.value = String(lastY);
+      inputJumpX?.focus();
+      inputJumpX?.select();
+    }
+  });
+  $("btnJumpExact")?.addEventListener("click", () => submitCoordJump(false));
+  $("btnJumpRoad")?.addEventListener("click", () => submitCoordJump(true));
+  $("btnCopyCoords")?.addEventListener("click", () => {
     if (!lastCoordText) return;
     navigator.clipboard?.writeText(lastCoordText).catch(() => {});
-    showToast(`Copied location: ${lastCoordText}`, 2200);
+    showToast(`Copied: ${lastCoordText}`, 2200);
   });
+  for (const inp of [inputJumpX, inputJumpY]) {
+    inp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitCoordJump(false);
+      } else if (e.key === "Escape") {
+        if (coordJumpBox) coordJumpBox.hidden = true;
+        inp.blur();
+      }
+    });
+  }
   const vehicleTitle = $("vehicleTitle");
   const vehicleTag = $("vehicleTag");
   const camBtn = $("btnCamera");
@@ -104,6 +163,135 @@ export function createHUD(callbacks) {
   muteBtn.addEventListener("click", () => callbacks.onToggleMute());
   $("btnHelp").addEventListener("click", () => toggleHelp());
   $("btnCloseHelp").addEventListener("click", () => toggleHelp(false));
+
+  // Collapsible Top Controls Bar (hide/show #topActions with 1 click!)
+  const topActionsEl = $("topActions");
+  const menuCollapseBtn = $("btnMenuCollapse");
+  let topMenuCollapsed = false;
+  function setTopMenuCollapsed(collapsed) {
+    topMenuCollapsed = Boolean(collapsed);
+    if (topActionsEl) topActionsEl.hidden = topMenuCollapsed;
+    if (menuCollapseBtn) {
+      menuCollapseBtn.textContent = topMenuCollapsed ? "☰ Menu" : "Hide ▴";
+      menuCollapseBtn.classList.toggle("on", !topMenuCollapsed);
+    }
+    try {
+      localStorage.setItem("cds_top_collapsed", topMenuCollapsed ? "1" : "0");
+    } catch {}
+  }
+  menuCollapseBtn?.addEventListener("click", () => setTopMenuCollapsed(!topMenuCollapsed));
+  try {
+    const savedCol = localStorage.getItem("cds_top_collapsed");
+    if (savedCol === "1" || (savedCol === null && (window.innerWidth <= 900 || navigator.maxTouchPoints > 0))) {
+      setTopMenuCollapsed(true);
+    } else {
+      setTopMenuCollapsed(false);
+    }
+  } catch {
+    setTopMenuCollapsed(false);
+  }
+
+  // Draggable HUD Info Windows (Mouse + Touch, persisted cleanly in localStorage!)
+  const HUD_LAYOUT_KEY = "cds_hud_layout_v1";
+  let savedLayout = {};
+  try {
+    savedLayout = JSON.parse(localStorage.getItem(HUD_LAYOUT_KEY) || "{}") || {};
+  } catch {
+    savedLayout = {};
+  }
+
+  function applySavedPos(el, pos) {
+    if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) return;
+    const rect = el.getBoundingClientRect();
+    const w = rect.width || 160;
+    const h = rect.height || 64;
+    const left = Math.max(6, Math.min(window.innerWidth - w - 6, pos.left));
+    const top = Math.max(6, Math.min(window.innerHeight - h - 6, pos.top));
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+    el.style.right = "auto";
+    el.style.bottom = "auto";
+    el.style.transform = "none";
+    el.classList.add("hud-moved");
+  }
+
+  const draggableEls = Array.from(document.querySelectorAll("[data-drag-id]"));
+  for (const el of draggableEls) {
+    const id = el.dataset.dragId;
+    if (savedLayout[id]) applySavedPos(el, savedLayout[id]);
+
+    let dragPtr = null;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    el.addEventListener("pointerdown", (e) => {
+      // Allow clicking interactive controls inside the card (e.g. Copy Coords or Cancel Mission)
+      if (e.target.closest("button, select, input, a")) return;
+      if (e.button !== undefined && e.button !== 0 && e.pointerType === "mouse") return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragPtr = e.pointerId;
+      el.setPointerCapture?.(dragPtr);
+      const rect = el.getBoundingClientRect();
+      offsetX = e.clientX - rect.left;
+      offsetY = e.clientY - rect.top;
+      el.style.left = `${Math.round(rect.left)}px`;
+      el.style.top = `${Math.round(rect.top)}px`;
+      el.style.right = "auto";
+      el.style.bottom = "auto";
+      el.style.transform = "none";
+      el.classList.add("dragging", "hud-moved");
+    });
+
+    el.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== dragPtr) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const left = Math.max(6, Math.min(window.innerWidth - rect.width - 6, e.clientX - offsetX));
+      const top = Math.max(6, Math.min(window.innerHeight - rect.height - 6, e.clientY - offsetY));
+      el.style.left = `${Math.round(left)}px`;
+      el.style.top = `${Math.round(top)}px`;
+    });
+
+    const endDrag = (e) => {
+      if (e.pointerId !== dragPtr) return;
+      dragPtr = null;
+      el.classList.remove("dragging");
+      const rect = el.getBoundingClientRect();
+      savedLayout[id] = { left: Math.round(rect.left), top: Math.round(rect.top) };
+      try {
+        localStorage.setItem(HUD_LAYOUT_KEY, JSON.stringify(savedLayout));
+      } catch {}
+    };
+    el.addEventListener("pointerup", endDrag);
+    el.addEventListener("pointercancel", endDrag);
+    el.addEventListener("lostpointercapture", endDrag);
+  }
+
+  window.addEventListener("resize", () => {
+    for (const el of draggableEls) {
+      const id = el.dataset.dragId;
+      if (el.classList.contains("hud-moved") && savedLayout[id]) {
+        applySavedPos(el, savedLayout[id]);
+      }
+    }
+  });
+
+  $("btnResetHud")?.addEventListener("click", () => {
+    savedLayout = {};
+    try {
+      localStorage.removeItem(HUD_LAYOUT_KEY);
+    } catch {}
+    for (const el of draggableEls) {
+      el.classList.remove("hud-moved");
+      el.style.left = "";
+      el.style.top = "";
+      el.style.right = "";
+      el.style.bottom = "";
+      el.style.transform = "";
+    }
+    showToast("HUD windows reset to default positions", 1800);
+  });
 
   // Campus Missions & 3D Floating Labels UI wiring
   function toggleMissionsPanel(force) {
@@ -477,6 +665,8 @@ export function createHUD(callbacks) {
       const rx = Math.round(state.x || 0);
       const ry = Math.round(state.y || 0);
       const ra = Math.round(state.alt || 0);
+      lastX = rx;
+      lastY = ry;
       coordsBtn.textContent = `X ${rx} · Y ${ry}`;
       lastCoordText = `X=${rx}, Y=${ry}, Alt=${ra}ft (${streetName}, ${spec.id})`;
     }

@@ -165,84 +165,87 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     const seq = ++stamp;
     loading = true;
     try {
-      await ensureTiles(x, y);
-    } catch {
-      // Fallback volumes still render cleanly
+      try {
+        await ensureTiles(x, y);
+      } catch {
+        // Fallback volumes still render cleanly
+      }
+      if (seq !== stamp) return false;
+
+      const g = new T.Group();
+      const h = new T.Group();
+      const t = new T.Group();
+
+      const blockRadius = 860;
+      const group = B.filter((b) => near(b.box, x, y, blockRadius));
+
+      drawGround(g, streets, water, x, y, surfaces.mats);
+      surfaces.bake(g, group, x, y);
+
+      const foundry = hasModel(foundryRow) && group.find(isFoundry);
+      const study = foundry ? { building: foundry, omitVertex: oldVestibule } : null;
+      // Skip perimeters.js low-poly icosahedron hedges — we render lush botanical hedges below!
+      const omitPerimeter = (id, kind, path) => kind === "HEDGE" || (foundry && oldFence(id, kind, path));
+      streetscape(g, streets, x, y, baseMats, omitPerimeter);
+      if (foundry) h.add(createFoundryFront());
+
+      if (!surfaces.mats.glass.mat.userData.reflective) {
+        const glass = baseMats.glass.mat.clone();
+        glass.userData.shared = glass.userData.reflective = true;
+        reflectSky(glass, lighting.windowSky);
+        surfaces.mats.glass = { ...baseMats.glass, mat: glass };
+      }
+
+      const pilot = addPilot(h, x, y, 520, (mat) => reflectSky(mat, lighting.windowSky));
+      // Omit ground-extruded OVHD-WALKWAY skybridges (houses.js draws them from y=0 as giant untextured white blocks over roads!)
+      const solidBuildings = group.filter((b) => b[2] !== "OVHD-WALKWAY");
+      houses(h, addLandmarks(h, solidBuildings, false), pilot, surfaces.mats, false, streets, x, y, study);
+
+      // Street trees (sync exact rendered set to collision engine so every visible tree is solid!)
+      const flora = greenery(T, t, 0, { castShadows: true });
+      const points = streets.trees.filter(
+        (p) => Math.abs(p[0] - 10 * x) < 4200 && Math.abs(p[1] - 10 * y) < 4200,
+      );
+      const dist2 = (a) => (a[0] * 0.1 - x) ** 2 + (a[1] * 0.1 - y) ** 2;
+      points.sort((a, b) => dist2(a) - dist2(b));
+      const renderedTrees = points.slice(0, 145);
+      for (const p of renderedTrees) flora.tree(p[0] * 0.1, -p[1] * 0.1, p[2] || 11);
+      // Lush layered botanical hedges along real mapped City of Cambridge hedge runs
+      addMappedHedges(flora, t, streets.perimeters, x, y, 355);
+      flora.finish();
+      lighting.tintTrees(t);
+      collision.setActiveTrees(renderedTrees);
+
+      // Upgrade all streamed Open Cambridge Lambert buildings, roofs, porches & streetscapes to PBR
+      // plus upgrade any low-poly landmark bushes (e.g. Harvard Yard / Widener) to organic foliage!
+      const isDusk = currentLight === "blueHourEmber" || currentLight === "rain";
+      upgradeCityGroupToPBR(g, isDusk);
+      upgradeCityGroupToPBR(h, isDusk);
+      upgradeLowPolyShrubs(h);
+
+      disposeGroup(scene, ground);
+      disposeGroup(scene, solids);
+      disposeGroup(scene, trees);
+      disposeGroup(scene, lamps);
+      ground = g;
+      solids = h;
+      trees = t;
+      scene.add(g, h, t);
+      lamps = createStreetlamps(scene, streets.lights, x, y, isDusk);
+
+      anchor = [x, y];
+      shadowAnchor = [x, y];
+      lighting.aim(x, y);
+      renderer.shadowMap.needsUpdate = true;
+
+      mapRoads = streets.paths.filter((r) => near(r.box, x, y, 750));
+      mapShapes = group.filter((b) => near(b.box, x, y, 750));
+      mapLots = P.filter((p) => near(p.box, x, y, 750));
+
+      return true;
+    } finally {
+      if (seq === stamp) loading = false;
     }
-    if (seq !== stamp) return false;
-
-    const g = new T.Group();
-    const h = new T.Group();
-    const t = new T.Group();
-
-    const blockRadius = 860;
-    const group = B.filter((b) => near(b.box, x, y, blockRadius));
-
-    drawGround(g, streets, water, x, y, surfaces.mats);
-    surfaces.bake(g, group, x, y);
-
-    const foundry = hasModel(foundryRow) && group.find(isFoundry);
-    const study = foundry ? { building: foundry, omitVertex: oldVestibule } : null;
-    // Skip perimeters.js low-poly icosahedron hedges — we render lush botanical hedges below!
-    const omitPerimeter = (id, kind, path) => kind === "HEDGE" || (foundry && oldFence(id, kind, path));
-    streetscape(g, streets, x, y, baseMats, omitPerimeter);
-    if (foundry) h.add(createFoundryFront());
-
-    if (!surfaces.mats.glass.mat.userData.reflective) {
-      const glass = baseMats.glass.mat.clone();
-      glass.userData.shared = glass.userData.reflective = true;
-      reflectSky(glass, lighting.windowSky);
-      surfaces.mats.glass = { ...baseMats.glass, mat: glass };
-    }
-
-    const pilot = addPilot(h, x, y, 520, (mat) => reflectSky(mat, lighting.windowSky));
-    // Omit ground-extruded OVHD-WALKWAY skybridges (houses.js draws them from y=0 as giant untextured white blocks over roads!)
-    const solidBuildings = group.filter((b) => b[2] !== "OVHD-WALKWAY");
-    houses(h, addLandmarks(h, solidBuildings, false), pilot, surfaces.mats, false, streets, x, y, study);
-
-    // Street trees (sync exact rendered set to collision engine so every visible tree is solid!)
-    const flora = greenery(T, t, 0, { castShadows: true });
-    const points = streets.trees.filter(
-      (p) => Math.abs(p[0] - 10 * x) < 4200 && Math.abs(p[1] - 10 * y) < 4200,
-    );
-    const dist2 = (a) => (a[0] * 0.1 - x) ** 2 + (a[1] * 0.1 - y) ** 2;
-    points.sort((a, b) => dist2(a) - dist2(b));
-    const renderedTrees = points.slice(0, 145);
-    for (const p of renderedTrees) flora.tree(p[0] * 0.1, -p[1] * 0.1, p[2] || 11);
-    // Lush layered botanical hedges along real mapped City of Cambridge hedge runs
-    addMappedHedges(flora, t, streets.perimeters, x, y, 355);
-    flora.finish();
-    lighting.tintTrees(t);
-    collision.setActiveTrees(renderedTrees);
-
-    // Upgrade all streamed Open Cambridge Lambert buildings, roofs, porches & streetscapes to PBR
-    // plus upgrade any low-poly landmark bushes (e.g. Harvard Yard / Widener) to organic foliage!
-    const isDusk = currentLight === "blueHourEmber" || currentLight === "rain";
-    upgradeCityGroupToPBR(g, isDusk);
-    upgradeCityGroupToPBR(h, isDusk);
-    upgradeLowPolyShrubs(h);
-
-    disposeGroup(scene, ground);
-    disposeGroup(scene, solids);
-    disposeGroup(scene, trees);
-    disposeGroup(scene, lamps);
-    ground = g;
-    solids = h;
-    trees = t;
-    scene.add(g, h, t);
-    lamps = createStreetlamps(scene, streets.lights, x, y, isDusk);
-
-    anchor = [x, y];
-    shadowAnchor = [x, y];
-    lighting.aim(x, y);
-    renderer.shadowMap.needsUpdate = true;
-
-    mapRoads = streets.paths.filter((r) => near(r.box, x, y, 750));
-    mapShapes = group.filter((b) => near(b.box, x, y, 750));
-    mapLots = P.filter((p) => near(p.box, x, y, 750));
-
-    loading = false;
-    return true;
   }
 
   function updateSky(x, y) {

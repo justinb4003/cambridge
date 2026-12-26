@@ -13,7 +13,7 @@ import { createNavigator } from "../open-cambridge/viewer/navigation.mjs";
 import { places, streetEntry } from "../open-cambridge/viewer/places.mjs";
 import { estimateCambridgeTraffic } from "../src/traffic/demand.js";
 import { createTrafficManager } from "../src/traffic/manager.js";
-import { addMappedHedges, upgradeLowPolyShrubs } from "../src/realism.js";
+import { addMappedHedges, upgradeLowPolyShrubs, upgradeCityGroupToPBR } from "../src/realism.js";
 import { createRoadRouter, createRouteVisuals } from "../src/missions/router.js";
 import { CAMBRIDGE_LANDMARKS, getLandmarkById } from "../src/landmarks/labels.js";
 import { CAMBRIDGE_MISSIONS, createMissionManager } from "../src/missions/missions.js";
@@ -540,4 +540,12 @@ test("OBB glancing wall slide glides smoothly without pinball bouncing, and GPS 
     status = mm2.update(0.2, 5000 + f * 200, spec, { x: offPt[0] + 220, y: offPt[1] + 220, alt: 0, yaw: 0 }, 0);
   }
   assert.equal(status.routeRebuilds, 2, `Driving way off-track should trigger a reroute (rebuilds=${status.routeRebuilds})`);
+
+  // 4. Regression test: upgrading Widener/Stata DataTexture MeshLambertMaterials to PBR must never throw!
+  const dtGroup = new T.Group();
+  const dataTex = new T.DataTexture(new Uint8Array(16 * 16 * 4).fill(180), 16, 16);
+  const dtMesh = new T.Mesh(new T.BoxGeometry(10, 10, 10), new T.MeshLambertMaterial({ map: dataTex }));
+  dtGroup.add(dtMesh);
+  upgradeCityGroupToPBR(dtGroup, false);
+  assert.equal(dtMesh.material.isMeshStandardMaterial, true, "DataTexture landmark material should upgrade cleanly to PBR");
 });

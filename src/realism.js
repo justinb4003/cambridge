@@ -14,7 +14,7 @@ const pbrCache = new WeakMap();
 const nightEmissiveMats = new Set();
 
 // Derive a tangent-space normal map, smart roughness map (glossy glass vs matte wall),
-// and optional warm night-window emissive map from any CanvasTexture / Image.
+// and optional warm night-window emissive map from any CanvasTexture / Image / DataTexture.
 function derivePBRMaps(sourceTex, isFacade = false) {
   if (!hasDOM || !sourceTex?.image) return {};
   const img = sourceTex.image;
@@ -22,12 +22,39 @@ function derivePBRMaps(sourceTex, isFacade = false) {
   const h = Math.min(256, img.height || 0);
   if (w < 8 || h < 8) return {};
 
-  const work = document.createElement("canvas");
-  work.width = w;
-  work.height = h;
-  const ctx = work.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(img, 0, 0, w, h);
-  const src = ctx.getImageData(0, 0, w, h).data;
+  let src = null;
+  if (sourceTex.isDataTexture && img.data && img.width && img.height) {
+    // Handle THREE.DataTexture (used by Open Cambridge Widener Library & MIT Stata Center!)
+    // without calling ctx.drawImage(), which throws TypeError on raw typed arrays!
+    const raw = img.data;
+    const sw = img.width;
+    const sh = img.height;
+    const channels = Math.max(3, Math.round(raw.length / (sw * sh)));
+    src = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const sy = Math.min(sh - 1, Math.floor((y * sh) / h));
+      for (let x = 0; x < w; x++) {
+        const sx = Math.min(sw - 1, Math.floor((x * sw) / w));
+        const sp = (sy * sw + sx) * channels;
+        const dp = (y * w + x) * 4;
+        src[dp] = raw[sp] ?? 180;
+        src[dp + 1] = raw[sp + 1] ?? 180;
+        src[dp + 2] = raw[sp + 2] ?? 180;
+        src[dp + 3] = 255;
+      }
+    }
+  } else {
+    try {
+      const work = document.createElement("canvas");
+      work.width = w;
+      work.height = h;
+      const ctx = work.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, w, h);
+      src = ctx.getImageData(0, 0, w, h).data;
+    } catch {
+      return {};
+    }
+  }
 
   // Height field from perceptual luminance
   const lum = new Float32Array(w * h);

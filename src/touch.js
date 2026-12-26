@@ -93,6 +93,7 @@ export function createTouchControls(inputManager, onAnyGesture) {
 
   function syncVisibility(category) {
     root.hidden = !enabled;
+    document.body.classList.toggle("touch-on", enabled);
     wheeledLayer.hidden = category === "drone";
     droneLayer.hidden = category !== "drone";
     if (toggleBtn) toggleBtn.classList.toggle("on", enabled);
@@ -152,6 +153,7 @@ export function createTouchControls(inputManager, onAnyGesture) {
       inputManager.touchState.handbrake = false;
     }
     root.hidden = !enabled;
+    document.body.classList.toggle("touch-on", enabled);
     toggleBtn.classList.toggle("on", enabled);
   });
 
