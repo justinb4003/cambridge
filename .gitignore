@@ -1,0 +1,8 @@
+node_modules/
+dist/
+_site/
+open-cambridge/
+.DS_Store
+*.log
+__pycache__/
+*.pyc

@@ -1,0 +1,20 @@
+{
+  "name": "cambridge-drive-fly",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "3D vehicle driving and FPV drone flight game built on Open Cambridge",
+  "scripts": {
+    "build": "esbuild src/main.js --bundle --format=esm --platform=browser --sourcemap --outfile=dist/game.js",
+    "build:prod": "esbuild src/main.js --bundle --minify --format=esm --platform=browser --outfile=dist/game.js",
+    "build:pages": "node scripts/build-pages.mjs",
+    "watch": "esbuild src/main.js --bundle --format=esm --platform=browser --sourcemap --watch --outfile=dist/game.js",
+    "serve": "python3 serve.py",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "earcut": "^3.0.2",
+    "esbuild": "^0.25.12",
+    "three": "^0.180.0"
+  }
+}
