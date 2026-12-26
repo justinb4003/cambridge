@@ -1092,8 +1092,29 @@ function buildMintGlbVehicle(spec) {
           if (!o.isMesh) return;
           o.castShadow = true;
           o.receiveShadow = true;
-          if (o.material) {
-            o.material.envMapIntensity = 1.05;
+          if (o.material && o.material.isMeshStandardMaterial && !o.material.isMeshPhysicalMaterial) {
+            const m = o.material;
+            // Upgrade vehicle body & glass PBR materials with glossy automotive clearcoat!
+            const phys = new T.MeshPhysicalMaterial({
+              color: m.color ? m.color.clone() : new T.Color(0xffffff),
+              map: m.map || null,
+              normalMap: m.normalMap || null,
+              normalScale: m.normalScale ? m.normalScale.clone() : new T.Vector2(1, 1),
+              roughnessMap: m.roughnessMap || null,
+              metalnessMap: m.metalnessMap || null,
+              emissive: m.emissive ? m.emissive.clone() : new T.Color(0x000000),
+              emissiveMap: m.emissiveMap || null,
+              emissiveIntensity: m.emissiveIntensity ?? 1,
+              roughness: Math.min(m.roughness ?? 0.45, 0.55),
+              metalness: m.metalness ?? 0.25,
+              clearcoat: 0.85,
+              clearcoatRoughness: 0.09,
+              envMapIntensity: 1.45,
+              side: m.side,
+            });
+            o.material = phys;
+          } else if (o.material) {
+            o.material.envMapIntensity = 1.4;
           }
         });
 

@@ -127,17 +127,6 @@ export function createParticleSystem(scene) {
       } else if (dist >= 18) {
         prevTirePos.set(key, { x: wx, y: wy });
       }
-      // Emit metallic sparks on guardrail/building/pole/traffic scrapes & hard hits
-      if ((state.sparkIntensity || 0) > 0.08) {
-        emitSparks(
-          state.sparkX ?? state.x,
-          state.sparkY ?? state.y,
-          state.alt || 0,
-          state.vx || 0,
-          state.vy || 0,
-          state.sparkIntensity,
-        );
-      }
     } else {
       prevTirePos.set(key, { x: wx, y: wy });
     }

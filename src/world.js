@@ -28,6 +28,8 @@ import {
   setNightWindowsIntensity,
   enrichRoadMaterials,
   createStreetlamps,
+  createReflectiveWater,
+  updateWaterAnimation,
   addMappedHedges,
   upgradeLowPolyShrubs,
 } from "./realism.js";
@@ -66,7 +68,7 @@ function disposeGroup(scene, group) {
     }
   });
   for (const m of matsToFree) {
-    m.map?.dispose();
+    if (m.map && !m.map.userData?.shared) m.map.dispose();
     m.dispose();
   }
 }
@@ -142,7 +144,7 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     if (trees) lighting.tintTrees(trees);
     if (Number.isFinite(anchor[0])) {
       disposeGroup(scene, lamps);
-      lamps = createStreetlamps(scene, streets.lights, anchor[0], anchor[1], isDusk);
+      lamps = createStreetlamps(scene, streets.lights, anchor[0], anchor[1], isDusk, ground?.userData?.lampHeads);
       lighting.aim(anchor[0], anchor[1]);
       renderer.shadowMap.needsUpdate = true;
     }
@@ -180,6 +182,7 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
       const group = B.filter((b) => near(b.box, x, y, blockRadius));
 
       drawGround(g, streets, water, x, y, surfaces.mats);
+      createReflectiveWater(g, water, x, y, 740);
       surfaces.bake(g, group, x, y);
 
       const foundry = hasModel(foundryRow) && group.find(isFoundry);
@@ -231,7 +234,7 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
       solids = h;
       trees = t;
       scene.add(g, h, t);
-      lamps = createStreetlamps(scene, streets.lights, x, y, isDusk);
+      lamps = createStreetlamps(scene, streets.lights, x, y, isDusk, g.userData.lampHeads);
 
       anchor = [x, y];
       shadowAnchor = [x, y];
@@ -248,8 +251,9 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     }
   }
 
-  function updateSky(x, y) {
+  function updateSky(x, y, dt = 0.016) {
     skybox.position.set(x, 0, -y);
+    updateWaterAnimation(dt);
     // Keep shadow frustum smoothly centered on the player so car & building shadows stay sharp
     if (Math.hypot(x - shadowAnchor[0], y - shadowAnchor[1]) > 8) {
       lighting.aim(x, y);

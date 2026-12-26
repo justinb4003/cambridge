@@ -361,7 +361,7 @@ function animate(now) {
   const frameInput = input.poll(activeSpec.category);
   if (titleActive) {
     // Render live Cambridge world gently behind the cel-shaded title screen while paused
-    world.updateSky(activePhysics.state.x, activePhysics.state.y);
+    world.updateSky(activePhysics.state.x, activePhysics.state.y, dt);
     postfx.render(dt);
     return;
   }
@@ -420,8 +420,8 @@ function animate(now) {
   // Update active Cambridge university mission / GPS route & 3D glowing ribbon
   const missionStatus = missions ? missions.update(dt, now, activeSpec, st, peakHit) : null;
 
-  // Stream Cambridge city blocks & keep sky/shadows centered on player
-  world.updateSky(st.x, st.y);
+  // Stream Cambridge city blocks & keep sky/water/shadows centered on player
+  world.updateSky(st.x, st.y, dt);
   world.streamAt(st.x, st.y, false);
 
   // Update camera, particles & post-processed render

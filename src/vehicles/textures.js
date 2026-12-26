@@ -80,6 +80,7 @@ export function createContactShadow(width, length) {
       const soft = 0.28 * Math.exp(-(u * u * 1.4 + v * v * 1.3));
       return box + soft;
     });
+    sharedShadowTex.userData.shared = true;
   }
   const mat = new T.MeshBasicMaterial({
     map: sharedShadowTex,
@@ -105,6 +106,7 @@ export function createHeadlightWash(width, frontZ) {
       const lengthFade = Math.max(0, 1 - Math.pow((v + 0.15) * 0.9, 2));
       return radial * lengthFade * 0.85;
     });
+    sharedWashTex.userData.shared = true;
   }
   const mat = new T.MeshBasicMaterial({
     map: sharedWashTex,
@@ -128,6 +130,7 @@ export function createLightHaloSprite(hexColor, scaleX = 2.4, scaleY = 1.6) {
       const d = Math.hypot(x, y);
       return 0.85 * Math.exp(-13 * d) + 0.24 * Math.exp(-3.8 * d) + 0.26 * Math.exp(-36 * Math.abs(y) - 3.2 * Math.abs(x));
     });
+    sharedFlareTex.userData.shared = true;
   }
   const mat = new T.SpriteMaterial({
     color: hexColor,

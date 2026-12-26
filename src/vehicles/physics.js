@@ -286,9 +286,9 @@ export function createWheeledPhysics(spec, spawn) {
     const frontDriveTorque = spec.drivetrain === "awd" ? wheelDriveTorque * 0.42 : 0;
     const rearDriveTorque = spec.drivetrain === "awd" ? wheelDriveTorque * 0.58 : wheelDriveTorque;
 
-    const frontBrakeT = spec.brakeForceLbs * 0.65 * brakeCmd * spec.wheelRadius;
+    const frontBrakeT = spec.brakeForceLbs * 0.56 * brakeCmd * spec.wheelRadius;
     const rearBrakeT =
-      spec.brakeForceLbs * (drive.handbrake ? 0.95 : 0.35 * brakeCmd) * spec.wheelRadius;
+      spec.brakeForceLbs * (drive.handbrake ? 0.95 : 0.28 * brakeCmd) * spec.wheelRadius;
 
     const solveAxleLong = (omega, vGround, driveT, brakeT, fz, isHandbraked) => {
       const denom = Math.max(Math.abs(vGround), 3.2);
@@ -302,13 +302,21 @@ export function createWheeledPhysics(spec, spawn) {
       netT -= rollingLoss;
 
       let nextOmega = omega + (netT / wheelInertia) * dt;
-      // Apply brake clamping toward 0 without reversing wheel direction
+      // Apply brake clamping: Handbrake locks rear wheels for drifts; Service brakes use electronic ABS!
       if (isHandbraked) {
         nextOmega = 0;
       } else if (brakeT > 0.1) {
         const decel = (brakeT / wheelInertia) * dt;
         if (Math.abs(nextOmega) <= decel) nextOmega = 0;
         else nextOmega -= Math.sign(nextOmega) * decel;
+
+        // Electronic Anti-Lock Braking System (ABS): modulates wheel speed right at peak braking grip
+        // (~11% slip) above 3 mph so you get firm, controlled stops with full steering and ZERO skidding!
+        if (Math.abs(vGround) > 4.5) {
+          const absMinOmega = (vGround * (1 - 0.11 * brakeCmd)) / spec.wheelRadius;
+          if (vGround > 0 && nextOmega < absMinOmega) nextOmega = absMinOmega;
+          else if (vGround < 0 && nextOmega > absMinOmega) nextOmega = absMinOmega;
+        }
       }
 
       // Cap wheel omega near current gear's redline + modest burnout overspeed so peel-outs look & sound real
@@ -322,6 +330,10 @@ export function createWheeledPhysics(spec, spawn) {
       if (isHandbraked && Math.abs(vGround) > 0.3) {
         // Locked sliding tire (lower dynamic friction ~0.78*mu)
         fxFinal = -Math.sign(vGround) * maxTractionLbf * 0.78;
+      } else if (!isHandbraked && brakeT > 0.1 && Math.abs(vGround) > 0.4) {
+        // Smooth, progressive ABS service braking force (max ~0.82G dry, never overly abrupt)
+        const absBrakeMax = maxTractionLbf * 0.82 * brakeCmd;
+        fxFinal = clamp(fxFinal, -absBrakeMax, absBrakeMax);
       }
       return { omega: nextOmega, fx: fxFinal, slip: Math.abs(finalKappa) };
     };
@@ -519,9 +531,8 @@ export function createWheeledPhysics(spec, spawn) {
       state.speedMph > 10
         ? clamp((Math.max(Math.abs(alphaRear), Math.abs(alphaFront)) - 0.19) / 0.45, 0, 1)
         : 0;
-    const brakeLockNow = Boolean(
-      (drive.handbrake || (brakeCmd > 0.9 && state.speedMph > 22)) && state.speedMph > 8,
-    );
+    // ABS prevents wheel lockup on normal service braking — only Space handbrake locks rear wheels!
+    const brakeLockNow = Boolean(drive.handbrake && state.speedMph > 8);
 
     state.peelOut = peelOutNow;
     state.lateralSlip = latSlipNow;

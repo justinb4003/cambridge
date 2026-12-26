@@ -7,25 +7,32 @@
 // - Richer weathered asphalt & deeper natural New England contrast
 // - Glowing streetlamps placed at Open Cambridge's real mapped `streets.lights` locations
 import * as T from "three";
+import earcut from "earcut";
 import { createLightHaloSprite } from "./vehicles/textures.js";
+import {
+  heightFieldToNormalRGBA,
+  getAsphaltPBR,
+  getSidewalkPBR,
+  getGrassPBR,
+  getWaterNormalMap,
+} from "./graphics/pbrTextures.js";
 
 const hasDOM = typeof document !== "undefined";
 const pbrCache = new WeakMap();
 const nightEmissiveMats = new Set();
 
-// Derive a tangent-space normal map, smart roughness map (glossy glass vs matte wall),
-// and optional warm night-window emissive map from any CanvasTexture / Image / DataTexture.
+// Derive a crisp 3x3 Scharr tangent-space normal map, smart glass-detecting roughness & metalness maps,
+// and warm gradient night-window emissive map at full facade resolution (up to 512px!).
 function derivePBRMaps(sourceTex, isFacade = false) {
   if (!hasDOM || !sourceTex?.image) return {};
   const img = sourceTex.image;
-  const w = Math.min(256, img.width || 0);
-  const h = Math.min(256, img.height || 0);
+  const w = Math.min(isFacade ? 384 : 512, img.width || 0);
+  const h = Math.min(512, img.height || 0);
   if (w < 8 || h < 8) return {};
 
   let src = null;
   if (sourceTex.isDataTexture && img.data && img.width && img.height) {
     // Handle THREE.DataTexture (used by Open Cambridge Widener Library & MIT Stata Center!)
-    // without calling ctx.drawImage(), which throws TypeError on raw typed arrays!
     const raw = img.data;
     const sw = img.width;
     const sh = img.height;
@@ -56,18 +63,25 @@ function derivePBRMaps(sourceTex, isFacade = false) {
     }
   }
 
-  // Height field from perceptual luminance
+  // Height field from perceptual luminance (slightly recessed for glass panes to create window reveal depth!)
   const lum = new Float32Array(w * h);
+  const glassMask = new Uint8Array(w * h);
   for (let i = 0, p = 0; i < lum.length; i++, p += 4) {
-    lum[i] = (0.299 * src[p] + 0.587 * src[p + 1] + 0.114 * src[p + 2]) / 255;
+    const r = src[p], g = src[p + 1], b = src[p + 2];
+    const l = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const isGlass = isFacade && l < 0.35 && b >= r - 6 && Math.abs(r - g) < 30;
+    glassMask[i] = isGlass ? 1 : 0;
+    lum[i] = isGlass ? l * 0.45 : l;
   }
 
-  // Sobel normal map + roughness map + night window emissive map
+  // Crisp 3x3 Scharr normal map (sharper rotational symmetry on brick mortar, clapboards & window lintels!)
+  const normRGBA = heightFieldToNormalRGBA(lum, w, h, isFacade ? 3.2 : 3.4);
   const normCanvas = document.createElement("canvas");
   normCanvas.width = w;
   normCanvas.height = h;
   const nCtx = normCanvas.getContext("2d");
   const nData = nCtx.createImageData(w, h);
+  nData.data.set(normRGBA);
 
   const roughCanvas = document.createElement("canvas");
   roughCanvas.width = w;
@@ -75,10 +89,19 @@ function derivePBRMaps(sourceTex, isFacade = false) {
   const rCtx = roughCanvas.getContext("2d");
   const rData = rCtx.createImageData(w, h);
 
+  let metalCanvas = null;
+  let mCtx = null;
+  let mData = null;
   let emCanvas = null;
   let eCtx = null;
   let eData = null;
   if (isFacade) {
+    metalCanvas = document.createElement("canvas");
+    metalCanvas.width = w;
+    metalCanvas.height = h;
+    mCtx = metalCanvas.getContext("2d");
+    mData = mCtx.createImageData(w, h);
+
     emCanvas = document.createElement("canvas");
     emCanvas.width = w;
     emCanvas.height = h;
@@ -86,59 +109,48 @@ function derivePBRMaps(sourceTex, isFacade = false) {
     eData = eCtx.createImageData(w, h);
   }
 
-  const strength = isFacade ? 2.4 : 2.8;
   for (let y = 0; y < h; y++) {
-    const ym = (y - 1 + h) % h;
-    const yp = (y + 1) % h;
     for (let x = 0; x < w; x++) {
-      const xm = (x - 1 + w) % w;
-      const xp = (x + 1) % w;
       const idx = y * w + x;
       const p4 = idx * 4;
-
-      // Sobel gradients
-      const tl = lum[ym * w + xm], tc = lum[ym * w + x], tr = lum[ym * w + xp];
-      const ml = lum[y * w + xm], mr = lum[y * w + xp];
-      const bl = lum[yp * w + xm], bc = lum[yp * w + x], br = lum[yp * w + xp];
-      const gx = (tr + 2 * mr + br) - (tl + 2 * ml + bl);
-      const gy = (bl + 2 * bc + br) - (tl + 2 * tc + tr);
-
-      // Detect glass window panes in facade textures (dark cool blue-grey interior pixels)
-      const r = src[p4], g = src[p4 + 1], b = src[p4 + 2];
+      const isGlass = glassMask[idx] === 1;
       const l = lum[idx];
-      const isGlass = isFacade && l < 0.34 && b >= r - 6 && Math.abs(r - g) < 28;
 
-      const s = isGlass ? 0.25 : strength;
-      let nx = -gx * s;
-      let ny = -gy * s;
-      let nz = 1.0;
-      const inv = 1 / Math.hypot(nx, ny, nz);
-      nx *= inv;
-      ny *= inv;
-      nz *= inv;
+      // Flatten interior normal slightly inside window glass while keeping strong recessed mullions/frames
+      if (isGlass) {
+        nData.data[p4] = Math.round((nData.data[p4] - 128) * 0.2 + 128);
+        nData.data[p4 + 1] = Math.round((nData.data[p4 + 1] - 128) * 0.2 + 128);
+      }
 
-      nData.data[p4] = Math.round((nx * 0.5 + 0.5) * 255);
-      nData.data[p4 + 1] = Math.round((ny * 0.5 + 0.5) * 255);
-      nData.data[p4 + 2] = Math.round((nz * 0.5 + 0.5) * 255);
-      nData.data[p4 + 3] = 255;
-
-      // Roughness: glass is glossy (~0.10), walls/roofs are tactile matte (~0.76-0.94)
-      const roughVal = isGlass ? 26 : Math.round(192 + (1 - l) * 48);
+      // Roughness: crisp glossy glass (~0.08), tactile rough masonry/shingles (~0.76..0.95)
+      const roughVal = isGlass ? 20 : Math.round(194 + (1 - l) * 48);
       rData.data[p4] = roughVal;
       rData.data[p4 + 1] = roughVal;
       rData.data[p4 + 2] = roughVal;
       rData.data[p4 + 3] = 255;
 
-      // Warm lit interior windows for night/dusk
+      if (mData) {
+        // Subtle Fresnel-like sky reflection boost on glass panes, 0 on brick/clapboard
+        const mv = isGlass ? 102 : 0;
+        mData.data[p4] = mv;
+        mData.data[p4 + 1] = mv;
+        mData.data[p4 + 2] = mv;
+        mData.data[p4 + 3] = 255;
+      }
+
+      // Warm inhabited apartment/campus windows with vertical interior ceiling-lamp falloff!
       if (eData) {
         if (isGlass) {
-          // Deterministic per-pane warm glow (upper/lower window variation)
-          const cellHash = ((Math.floor(x / 24) * 37 + Math.floor(y / 32) * 73) >>> 0) % 10;
+          const cellX = Math.floor(x / 24);
+          const cellY = Math.floor(y / 32);
+          const cellHash = ((cellX * 37 + cellY * 73) >>> 0) % 10;
           const lit = cellHash < 4;
-          const warmth = cellHash === 0 ? 1.0 : cellHash === 1 ? 0.72 : 0.48;
-          eData.data[p4] = lit ? Math.round(255 * warmth) : 0;
-          eData.data[p4 + 1] = lit ? Math.round(202 * warmth) : 0;
-          eData.data[p4 + 2] = lit ? Math.round(126 * warmth) : 0;
+          const localV = (y % 32) / 32; // 0 = top of window (warmer ceiling light), 1 = sill
+          const roomGrad = 1.05 - localV * 0.42;
+          const warmth = (cellHash === 0 ? 1.0 : cellHash === 1 ? 0.78 : 0.52) * roomGrad;
+          eData.data[p4] = lit ? Math.min(255, Math.round(255 * warmth)) : 0;
+          eData.data[p4 + 1] = lit ? Math.min(255, Math.round(198 * warmth)) : 0;
+          eData.data[p4 + 2] = lit ? Math.min(255, Math.round(118 * warmth)) : 0;
           eData.data[p4 + 3] = 255;
         } else {
           eData.data[p4] = 0;
@@ -165,12 +177,17 @@ function derivePBRMaps(sourceTex, isFacade = false) {
 
   const normalMap = cfgTex(normCanvas, false);
   const roughnessMap = cfgTex(roughCanvas, false);
+  let metalnessMap = null;
+  if (metalCanvas && mCtx && mData) {
+    mCtx.putImageData(mData, 0, 0);
+    metalnessMap = cfgTex(metalCanvas, false);
+  }
   let emissiveMap = null;
   if (emCanvas && eCtx && eData) {
     eCtx.putImageData(eData, 0, 0);
     emissiveMap = cfgTex(emCanvas, true);
   }
-  return { normalMap, roughnessMap, emissiveMap };
+  return { normalMap, roughnessMap, metalnessMap, emissiveMap };
 }
 
 function toPBRMaterial(mat, isNight) {
@@ -178,7 +195,7 @@ function toPBRMaterial(mat, isNight) {
   if (pbrCache.has(mat)) {
     const cached = pbrCache.get(mat);
     if (cached.userData.isFacadeNight) {
-      cached.emissiveIntensity = isNight ? 1.15 : 0.0;
+      cached.emissiveIntensity = isNight ? 1.25 : 0.0;
     }
     return cached;
   }
@@ -189,17 +206,18 @@ function toPBRMaterial(mat, isNight) {
   const derived = mat.map ? derivePBRMaps(mat.map, isFacade) : {};
 
   // Slightly deepen chalky/pastel albedos so buildings feel solid & photographic under ACES
-  const baseColor = mat.color ? mat.color.clone().multiplyScalar(isFacade ? 0.86 : 0.84) : new T.Color(0xd8d8d8);
+  const baseColor = mat.color ? mat.color.clone().multiplyScalar(isFacade ? 0.85 : 0.84) : new T.Color(0xd8d8d8);
 
   const pbr = new T.MeshStandardMaterial({
     color: baseColor,
     map: mat.map || null,
     normalMap: derived.normalMap || null,
-    normalScale: new T.Vector2(isFacade ? 0.85 : 0.7, isFacade ? 0.85 : 0.7),
+    normalScale: new T.Vector2(isFacade ? 0.95 : 0.82, isFacade ? 0.95 : 0.82),
     roughnessMap: derived.roughnessMap || null,
     roughness: derived.roughnessMap ? 1.0 : 0.86,
-    metalness: isFacade ? 0.08 : 0.03,
-    envMapIntensity: isFacade ? 1.15 : 0.55,
+    metalnessMap: derived.metalnessMap || null,
+    metalness: derived.metalnessMap ? 1.0 : isFacade ? 0.06 : 0.03,
+    envMapIntensity: isFacade ? 1.25 : 0.62,
     vertexColors: Boolean(mat.vertexColors),
     side: mat.side,
     transparent: Boolean(mat.transparent),
@@ -211,7 +229,7 @@ function toPBRMaterial(mat, isNight) {
   if (derived.emissiveMap) {
     pbr.emissive = new T.Color(0xffd28e);
     pbr.emissiveMap = derived.emissiveMap;
-    pbr.emissiveIntensity = isNight ? 1.15 : 0.0;
+    pbr.emissiveIntensity = isNight ? 1.25 : 0.0;
     pbr.userData.isFacadeNight = true;
     nightEmissiveMats.add(pbr);
   }
@@ -243,102 +261,233 @@ export function setNightWindowsIntensity(isNight) {
   }
 }
 
-// Deepen Open Cambridge's washed-out pale grey asphalt into realistic weathered New England asphalt
+// Upgrade Open Cambridge roads, sidewalks, and grass with rich 512x512 procedural PBR maps
+// (weathered asphalt + cracks + wet puddles, concrete sidewalk slabs + joints, lush New England park turf!)
 export function enrichRoadMaterials(surfaces, lightId) {
   const isRain = lightId === "rain";
   const isDusk = lightId === "blueHourEmber" || isRain;
-  const isWet = isRain || lightId === "springAfterRain" || lightId === "blueHourEmber";
+  const isWet = isRain || lightId === "springAfterRain";
 
   if (surfaces?.mats?.pave?.mat) {
     const m = surfaces.mats.pave.mat;
-    m.color.setHex(isWet ? 0x5c626c : 0x767c85);
-    m.roughness = isRain ? 0.18 : isDusk ? 0.36 : isWet ? 0.44 : 0.78;
-    m.metalness = isRain ? 0.22 : isDusk ? 0.12 : 0.03;
-    m.envMapIntensity = isRain ? 1.85 : isDusk ? 1.25 : 0.65;
+    const pbr = getAsphaltPBR(isWet);
+    if (pbr.map) {
+      m.map = pbr.map;
+      m.normalMap = pbr.normalMap;
+      m.normalScale = new T.Vector2(isWet ? 0.62 : 0.92, isWet ? 0.62 : 0.92);
+      m.roughnessMap = pbr.roughnessMap;
+      m.roughness = 1.0;
+      m.color.setHex(isRain ? 0xb8c0cc : isDusk ? 0xcad0da : 0xe4e7ec);
+    } else {
+      m.color.setHex(isWet ? 0x5c626c : 0x767c85);
+      m.roughness = isRain ? 0.2 : 0.8;
+    }
+    m.metalness = isRain ? 0.16 : isDusk ? 0.08 : 0.02;
+    m.envMapIntensity = isRain ? 1.95 : isWet ? 1.45 : isDusk ? 1.25 : 0.8;
     m.needsUpdate = true;
   }
+
   if (surfaces?.mats?.walk?.mat) {
     const m = surfaces.mats.walk.mat;
-    m.color.setHex(isWet ? 0xb8b2a7 : 0xd4cfc4);
-    m.roughness = isRain ? 0.3 : isWet ? 0.54 : 0.86;
-    m.envMapIntensity = isRain ? 1.3 : 0.55;
+    const pbr = getSidewalkPBR(isWet);
+    if (pbr.map) {
+      // 4x4 slabs per tile on 5-ft UV grid -> repeat 0.25 makes each slab an exact 5x5 ft concrete panel!
+      pbr.map.repeat.set(0.25, 0.25);
+      if (pbr.normalMap) pbr.normalMap.repeat.set(0.25, 0.25);
+      if (pbr.roughnessMap) pbr.roughnessMap.repeat.set(0.25, 0.25);
+      m.map = pbr.map;
+      m.normalMap = pbr.normalMap;
+      m.normalScale = new T.Vector2(0.85, 0.85);
+      m.roughnessMap = pbr.roughnessMap;
+      m.roughness = 1.0;
+      m.color.setHex(isWet ? 0xd2cec6 : 0xebe7df);
+    } else {
+      m.color.setHex(isWet ? 0xb8b2a7 : 0xd4cfc4);
+      m.roughness = isRain ? 0.3 : 0.86;
+    }
+    m.envMapIntensity = isRain ? 1.35 : 0.65;
     m.needsUpdate = true;
   }
+
   if (surfaces?.mats?.grass?.mat) {
-    const m = surfaces.mats.grass.mat;
-    m.color.setHex(0xb8c4a6);
+    const oldGrass = surfaces.mats.grass.mat;
+    const gPbr = getGrassPBR();
+    if (gPbr.map) {
+      gPbr.map.repeat.set(0.5, 0.5);
+      if (gPbr.normalMap) gPbr.normalMap.repeat.set(0.5, 0.5);
+      if (gPbr.roughnessMap) gPbr.roughnessMap.repeat.set(0.5, 0.5);
+      // Upgrade Lambert grass to full PBR MeshStandardMaterial with Scharr normal relief!
+      if (!oldGrass.isMeshStandardMaterial) {
+        const std = new T.MeshStandardMaterial({
+          color: 0xd8e0ce,
+          map: gPbr.map,
+          normalMap: gPbr.normalMap,
+          normalScale: new T.Vector2(0.9, 0.9),
+          roughnessMap: gPbr.roughnessMap,
+          roughness: 1.0,
+          metalness: 0.0,
+          aoMap: oldGrass.aoMap || null,
+          vertexColors: true,
+          side: T.DoubleSide,
+          envMapIntensity: 0.45,
+        });
+        std.userData.shared = true;
+        surfaces.mats.grass.mat = std;
+      } else {
+        oldGrass.map = gPbr.map;
+        oldGrass.normalMap = gPbr.normalMap;
+        oldGrass.roughnessMap = gPbr.roughnessMap;
+        oldGrass.color.setHex(isDusk ? 0xaab49e : 0xd8e0ce);
+        oldGrass.needsUpdate = true;
+      }
+    } else {
+      oldGrass.color.setHex(0xb8c4a6);
+    }
   }
 }
 
-// Build real Cambridge streetlamps at Open Cambridge's mapped `streets.lights` locations
-// with warm glowing lamp heads and atmospheric night halos!
-export function createStreetlamps(parent, lightPoints, cx, cy, isNight, maxLamps = 64) {
-  if (!lightPoints || !lightPoints.length) return null;
+// Animated Reflective PBR Water Overlay for Charles River, Fresh Pond & Cambridge Ponds!
+let sharedWaterMat = null;
+const waterTriCache = new WeakMap();
 
-  const nearby = [];
-  for (let i = 0; i < lightPoints.length; i++) {
-    const pt = lightPoints[i];
-    const x = pt[0] * 0.1;
-    const y = pt[1] * 0.1;
-    const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-    if (d2 < 460 * 460) nearby.push({ x, y, d2 });
+export function createReflectiveWater(parent, waterPolys, cx, cy, radius = 740) {
+  if (!waterPolys || !waterPolys.length || !parent) return null;
+
+  if (!sharedWaterMat) {
+    const norm = getWaterNormalMap();
+    if (norm) {
+      norm.wrapS = T.RepeatWrapping;
+      norm.wrapT = T.RepeatWrapping;
+      norm.repeat.set(1, 1);
+    }
+    sharedWaterMat = new T.MeshStandardMaterial({
+      color: 0x26526a,
+      normalMap: norm || null,
+      normalScale: new T.Vector2(0.68, 0.68),
+      roughness: 0.08,
+      metalness: 0.22,
+      envMapIntensity: 1.85,
+      side: T.DoubleSide,
+    });
+    sharedWaterMat.userData.shared = true;
   }
-  if (!nearby.length) return null;
-  nearby.sort((a, b) => a.d2 - b.d2);
-  const chosen = nearby.slice(0, maxLamps);
+
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const r2 = radius * radius;
+
+  for (let p = 0; p < waterPolys.length; p++) {
+    const poly = waterPolys[p];
+    if (!poly || !poly[0] || poly[0].length < 6) continue;
+    const outer = poly[0];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < outer.length; i += 2) {
+      const wx = outer[i] * 0.1, wy = outer[i + 1] * 0.1;
+      if (wx < x0) x0 = wx; if (wx > x1) x1 = wx;
+      if (wy < y0) y0 = wy; if (wy > y1) y1 = wy;
+    }
+    const dx = Math.max(0, x0 - cx, cx - x1);
+    const dy = Math.max(0, y0 - cy, cy - y1);
+    if (dx * dx + dy * dy > r2) continue;
+
+    let triIdx = waterTriCache.get(poly);
+    if (!triIdx) {
+      const flat = [];
+      const holes = [];
+      for (const ring of poly) {
+        if (flat.length) holes.push(flat.length / 2);
+        for (let i = 0; i < ring.length; i++) flat.push(ring[i]);
+      }
+      triIdx = earcut(flat, holes, 2);
+      waterTriCache.set(poly, triIdx);
+    }
+
+    const base = positions.length / 3;
+    for (const ring of poly) {
+      for (let i = 0; i < ring.length; i += 2) {
+        const wx = ring[i] * 0.1;
+        const wy = ring[i + 1] * 0.1;
+        positions.push(wx, -0.04, -wy);
+        uvs.push(wx / 28, wy / 28);
+      }
+    }
+    for (let i = 0; i < triIdx.length; i++) indices.push(base + triIdx[i]);
+  }
+
+  if (!indices.length) return null;
+  const geo = new T.BufferGeometry();
+  geo.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new T.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new T.Mesh(geo, sharedWaterMat);
+  mesh.name = "ReflectiveCambridgeWater";
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+export function updateWaterAnimation(dt) {
+  if (sharedWaterMat?.normalMap) {
+    sharedWaterMat.normalMap.offset.x = (sharedWaterMat.normalMap.offset.x + dt * 0.028) % 1;
+    sharedWaterMat.normalMap.offset.y = (sharedWaterMat.normalMap.offset.y + dt * 0.019) % 1;
+  }
+}
+
+// Mount glowing night halos & warm overhead PointLight pools directly onto Open Cambridge's
+// real 23-ft lathed streetlamp fixture heads (`ground.userData.lampHeads`) — zero duplicate poles!
+export function createStreetlamps(parent, lightPoints, cx, cy, isNight, lampHeads = null, maxLamps = 56) {
+  if (!isNight) return null;
+
+  const candidates = [];
+  if (lampHeads && lampHeads.length) {
+    for (let i = 0; i < lampHeads.length; i++) {
+      const v = lampHeads[i];
+      const d2 = (v.x - cx) * (v.x - cx) + (-v.z - cy) * (-v.z - cy);
+      if (d2 < 460 * 460) candidates.push({ x: v.x, y: v.y, z: v.z, d2 });
+    }
+  } else if (lightPoints && lightPoints.length) {
+    for (let i = 0; i < lightPoints.length; i++) {
+      const pt = lightPoints[i];
+      const x = pt[0] * 0.1;
+      const y = pt[1] * 0.1;
+      const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+      if (d2 < 460 * 460) candidates.push({ x, y: 22.8, z: -y, d2 });
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => a.d2 - b.d2);
+  const chosen = candidates.slice(0, maxLamps);
 
   const group = new T.Group();
-  group.name = "CambridgeStreetlamps";
+  group.name = "CambridgeStreetlampGlows";
 
-  const poleMat = new T.MeshStandardMaterial({
-    color: 0x1e252c,
-    roughness: 0.45,
-    metalness: 0.78,
-  });
-  const bulbMat = new T.MeshBasicMaterial({
-    color: isNight ? new T.Color(3.2, 2.35, 1.35) : new T.Color(0xcbd5e1),
-  });
-
-  const poleGeo = new T.CylinderGeometry(0.18, 0.28, 17.5, 8);
-  const armGeo = new T.BoxGeometry(0.18, 0.18, 3.2);
-  const headGeo = new T.SphereGeometry(0.42, 8, 6);
-
-  const poles = new T.InstancedMesh(poleGeo, poleMat, chosen.length);
-  const arms = new T.InstancedMesh(armGeo, poleMat, chosen.length);
-  const heads = new T.InstancedMesh(headGeo, bulbMat, chosen.length);
-  poles.castShadow = true;
-  poles.receiveShadow = true;
-
+  const bulbMat = new T.MeshBasicMaterial({ color: new T.Color(3.4, 2.5, 1.45) });
+  const bulbGeo = new T.SphereGeometry(0.48, 8, 6);
+  const bulbs = new T.InstancedMesh(bulbGeo, bulbMat, chosen.length);
   const m = new T.Matrix4();
-  for (let i = 0; i < chosen.length; i++) {
-    const { x, y } = chosen[i];
-    m.makeTranslation(x, 8.75, -y);
-    poles.setMatrixAt(i, m);
-    m.makeTranslation(x, 17.3, -y - 1.2);
-    arms.setMatrixAt(i, m);
-    m.makeTranslation(x, 17.0, -y - 2.6);
-    heads.setMatrixAt(i, m);
 
-    if (isNight && i < 28) {
-      const halo = createLightHaloSprite(0xffcb78, 9.5, 9.5);
-      halo.sprite.position.set(x, 16.9, -y - 2.6);
-      halo.mat.opacity = 0.62;
+  for (let i = 0; i < chosen.length; i++) {
+    const { x, y, z } = chosen[i];
+    m.makeTranslation(x, y, z);
+    bulbs.setMatrixAt(i, m);
+    if (i < 32) {
+      const halo = createLightHaloSprite(0xffcb78, 10.5, 10.5);
+      halo.sprite.position.set(x, y - 0.15, z);
+      halo.mat.opacity = 0.64;
       group.add(halo.sprite);
     }
   }
-  poles.instanceMatrix.needsUpdate = true;
-  arms.instanceMatrix.needsUpdate = true;
-  heads.instanceMatrix.needsUpdate = true;
-  group.add(poles, arms, heads);
+  bulbs.instanceMatrix.needsUpdate = true;
+  group.add(bulbs);
 
-  // Add a few real dynamic warm streetlamp PointLights right around the player at night
-  if (isNight) {
-    for (let i = 0; i < Math.min(4, chosen.length); i++) {
-      const { x, y } = chosen[i];
-      const pl = new T.PointLight(0xffbe6b, 48, 85, 1.45);
-      pl.position.set(x, 16.5, -y - 2.6);
-      group.add(pl);
-    }
+  // Warm dynamic overhead PointLight pools on the nearest 4 streetlamps at night
+  for (let i = 0; i < Math.min(4, chosen.length); i++) {
+    const { x, y, z } = chosen[i];
+    const pl = new T.PointLight(0xffbe6b, 62, 105, 1.4);
+    pl.position.set(x, y - 1.0, z);
+    group.add(pl);
   }
 
   parent.add(group);

@@ -11,6 +11,7 @@ import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { createEnhancedEnvMapCanvas } from "./graphics/pbrTextures.js";
 
 const CinematicGradeShader = {
   uniforms: {
@@ -87,113 +88,9 @@ const CinematicGradeShader = {
 };
 
 export function createStreetEnvMap(renderer, lightId = "day") {
-  const cv = document.createElement("canvas");
-  cv.width = 512;
-  cv.height = 256;
-  const c = cv.getContext("2d");
-
-  const presets = {
-    day: {
-      skyTop: "#1c58a8",
-      skyMid: "#7db3e8",
-      horizon: "#efe8dc",
-      ground: "#2c3138",
-      sun: "#fff6dc",
-      sunX: 380,
-      sunY: 56,
-      bldg: ["#5f534b", "#7a685b", "#4e5863", "#8a7868"],
-      winLit: "#cce3f8",
-    },
-    golden: {
-      skyTop: "#1c366b",
-      skyMid: "#bd6d4b",
-      horizon: "#f4bd7a",
-      ground: "#2a2321",
-      sun: "#ffc468",
-      sunX: 110,
-      sunY: 96,
-      bldg: ["#4a3934", "#66493e", "#393a46", "#785745"],
-      winLit: "#ffc478",
-    },
-    morning: {
-      skyTop: "#2861a8",
-      skyMid: "#9ac6ec",
-      horizon: "#f2dec0",
-      ground: "#32363d",
-      sun: "#ffe0a3",
-      sunX: 410,
-      sunY: 78,
-      bldg: ["#665850", "#827063", "#58626d", "#94806f"],
-      winLit: "#ffeac2",
-    },
-    springAfterRain: {
-      skyTop: "#3c6ca6",
-      skyMid: "#afc7de",
-      horizon: "#dfe5e8",
-      ground: "#262c33",
-      sun: "#f5ebd8",
-      sunX: 360,
-      sunY: 66,
-      bldg: ["#545458", "#6d6560", "#47535e", "#7d7770"],
-      winLit: "#cadbeb",
-    },
-    blueHourEmber: {
-      skyTop: "#09132c",
-      skyMid: "#243963",
-      horizon: "#a86950",
-      ground: "#12161f",
-      sun: "#f09b5c",
-      sunX: 90,
-      sunY: 112,
-      bldg: ["#1a1f2c", "#252736", "#151c29", "#2c2836"],
-      winLit: "#ffcb70",
-    },
-    rain: {
-      skyTop: "#141f34",
-      skyMid: "#475469",
-      horizon: "#7e8696",
-      ground: "#191c22",
-      sun: "#adb9cc",
-      sunX: 140,
-      sunY: 85,
-      bldg: ["#232830", "#2f343c", "#1e242d", "#383c44"],
-      winLit: "#ffc97a",
-    },
-  };
-
-  const p = presets[lightId] || presets.day;
-  const grad = c.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.0, p.skyTop);
-  grad.addColorStop(0.36, p.skyMid);
-  grad.addColorStop(0.495, p.horizon);
-  grad.addColorStop(0.515, p.ground);
-  grad.addColorStop(1.0, "#14171c");
-  c.fillStyle = grad;
-  c.fillRect(0, 0, 512, 256);
-
-  const sunGrad = c.createRadialGradient(p.sunX, p.sunY, 2, p.sunX, p.sunY, 64);
-  sunGrad.addColorStop(0, "#ffffff");
-  sunGrad.addColorStop(0.2, p.sun);
-  sunGrad.addColorStop(1, "rgba(255,255,255,0)");
-  c.fillStyle = sunGrad;
-  c.fillRect(p.sunX - 66, p.sunY - 66, 132, 132);
-
-  let x = 0;
-  let idx = 0;
-  while (x < 512) {
-    const w = 18 + ((idx * 19) % 34);
-    const h = 16 + ((idx * 29) % 44);
-    c.fillStyle = p.bldg[idx % p.bldg.length];
-    c.fillRect(x, 128 - h, w - 2, h);
-    c.fillStyle = p.winLit;
-    for (let wy = 128 - h + 4; wy < 124; wy += 7) {
-      for (let wx = x + 3; wx < x + w - 5; wx += 6) {
-        if ((wx + wy + idx) % 3 !== 0) c.fillRect(wx, wy, 3, 4);
-      }
-    }
-    x += w;
-    idx++;
-  }
+  // High-res 1024x512 procedural atmospheric sky, volumetric clouds & Cambridge skyline reflection probe
+  const cv = createEnhancedEnvMapCanvas(lightId);
+  if (!cv) return null;
 
   const equirect = new T.CanvasTexture(cv);
   equirect.mapping = T.EquirectangularReflectionMapping;
@@ -264,7 +161,7 @@ export function createPostFX(renderer, scene, camera, isMobile) {
   function applyLightingProfile(lightId) {
     if (envRT) envRT.dispose();
     envRT = createStreetEnvMap(renderer, lightId);
-    scene.environment = envRT.texture;
+    if (envRT) scene.environment = envRT.texture;
     scene.environmentIntensity = lightId === "blueHourEmber" || lightId === "rain" ? 1.1 : 0.88;
 
     const u = gradePass.uniforms;

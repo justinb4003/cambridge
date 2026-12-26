@@ -185,7 +185,24 @@ export function createTrafficManager(scene, world, isMobile = false) {
             if (!o.isMesh) return;
             o.castShadow = !isMobile;
             o.receiveShadow = true;
-            if (o.material) o.material.envMapIntensity = 0.95;
+            if (o.material && o.material.isMeshStandardMaterial && !o.material.isMeshPhysicalMaterial) {
+              const m = o.material;
+              o.material = new T.MeshPhysicalMaterial({
+                color: m.color ? m.color.clone() : new T.Color(0xffffff),
+                map: m.map || null,
+                normalMap: m.normalMap || null,
+                roughnessMap: m.roughnessMap || null,
+                metalnessMap: m.metalnessMap || null,
+                roughness: Math.min(m.roughness ?? 0.45, 0.52),
+                metalness: m.metalness ?? 0.22,
+                clearcoat: 0.78,
+                clearcoatRoughness: 0.1,
+                envMapIntensity: 1.35,
+                side: m.side,
+              });
+            } else if (o.material) {
+              o.material.envMapIntensity = 1.25;
+            }
           });
         }
         templateCache.set(key, gltf);

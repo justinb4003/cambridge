@@ -38,11 +38,19 @@ export const CAMBRIDGE_LANDMARKS = [
 ];
 
 const CAT_COLORS = {
-  harvard: "#ef4444",
+  harvard: "#f87171",
   mit: "#38bdf8",
-  lesley: "#a855f7",
-  civic: "#10b981",
-  square: "#f59e0b",
+  lesley: "#c084fc",
+  civic: "#34d399",
+  square: "#fbbf24",
+};
+
+const CAT_LABELS = {
+  harvard: "HARVARD UNIVERSITY",
+  mit: "MIT CAMPUS",
+  lesley: "LESLEY UNIVERSITY",
+  civic: "CAMBRIDGE CIVIC",
+  square: "CAMBRIDGE SQUARE",
 };
 
 export function getLandmarkById(id) {
@@ -59,8 +67,9 @@ export function createLandmarkLabels(container, onSelectLandmark = null) {
       const el = document.createElement("button");
       el.type = "button";
       el.className = "landmark-pin";
-      const dotCol = CAT_COLORS[lm.cat] || "#38bdf8";
-      el.innerHTML = `<span class="lm-dot" style="background:${dotCol}"></span><span class="lm-body"><span class="lm-title">${lm.name}</span><span class="lm-meta">${lm.sub} · <b class="lm-dist"></b></span></span><span class="lm-stem"></span>`;
+      const accentCol = CAT_COLORS[lm.cat] || "#38bdf8";
+      const kicker = CAT_LABELS[lm.cat] || "CAMBRIDGE";
+      el.innerHTML = `<span class="lm-kicker" style="color:${accentCol}">${kicker}</span><span class="lm-title">${lm.name}</span><span class="lm-rule" style="background:${accentCol}"></span><span class="lm-meta">${lm.sub} · <b class="lm-dist"></b></span>`;
       el.hidden = true;
       if (onSelectLandmark) {
         el.addEventListener("click", (e) => {
@@ -123,24 +132,31 @@ export function createLandmarkLabels(container, onSelectLandmark = null) {
       let collides = false;
       if (!v.isTarget) {
         for (let j = 0; j < placed.length; j++) {
-          if (Math.abs(v.sx - placed[j][0]) < 155 && Math.abs(v.sy - placed[j][1]) < 42) {
+          if (Math.abs(v.sx - placed[j][0]) < 195 && Math.abs(v.sy - placed[j][1]) < 62) {
             collides = true;
             break;
           }
         }
       }
-      if (collides || placed.length >= 10) {
+      if (collides || placed.length >= 7) {
         v.e.el.hidden = true;
         continue;
       }
       placed.push([v.sx, v.sy]);
       v.e.el.hidden = false;
       v.e.el.classList.toggle("is-target", v.isTarget);
-      const scale = v.isTarget ? 1.0 : Math.max(0.76, Math.min(1.0, 1.06 - v.dist / 3600));
-      const opacity = v.isTarget ? 1.0 : Math.max(0.42, Math.min(0.96, 1.15 - v.dist / maxDistFt));
-      v.e.el.style.transform = `translate3d(${Math.round(v.sx)}px, ${Math.round(v.sy)}px, 0) translate(-50%, -100%) scale(${scale.toFixed(2)})`;
+      // True 3D perspective scaling + subtle Zombieland-style spatial tilt angled toward screen center!
+      const rawScale = 480 / Math.max(360, v.dist + 220);
+      const scale = v.isTarget
+        ? Math.max(0.72, Math.min(1.22, rawScale * 1.15))
+        : Math.max(0.46, Math.min(1.16, rawScale));
+      const opacity = v.isTarget ? 1.0 : Math.max(0.36, Math.min(0.98, 1.18 - v.dist / maxDistFt));
+      const screenNormX = (v.sx / Math.max(1, w) - 0.5) * 2; // -1..+1
+      const rotY = (-screenNormX * 14).toFixed(1);
+      const rotZ = (-screenNormX * 2.4).toFixed(1);
+      v.e.el.style.transform = `translate3d(${Math.round(v.sx)}px, ${Math.round(v.sy)}px, 0) translate(-50%, -100%) perspective(480px) rotateX(6deg) rotateY(${rotY}deg) rotateZ(${rotZ}deg) scale(${scale.toFixed(2)})`;
       v.e.el.style.opacity = opacity.toFixed(2);
-      v.e.distEl.textContent = v.dist < 1000 ? `${Math.round(v.dist)} ft` : `${(v.dist / 5280).toFixed(2)} mi`;
+      v.e.distEl.textContent = v.dist < 1000 ? `${Math.round(v.dist)} FT` : `${(v.dist / 5280).toFixed(2)} MI`;
     }
   }
 

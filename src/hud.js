@@ -305,17 +305,39 @@ export function createHUD(callbacks) {
   $("btnCancelMission")?.addEventListener("click", () => callbacks.onCancelMission?.());
   labelsBtn?.addEventListener("click", () => callbacks.onToggleLabels?.());
 
+  let currentRoleFilter = "all";
+  let lastMissionsArgs = null;
+
+  $("missionFilters")?.querySelectorAll("[data-role]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      currentRoleFilter = btn.dataset.role || "all";
+      $("missionFilters")?.querySelectorAll("[data-role]").forEach((b) => {
+        b.classList.toggle("on", b.dataset.role === currentRoleFilter);
+      });
+      if (lastMissionsArgs) {
+        renderMissionList(lastMissionsArgs.missions, lastMissionsArgs.activeId, lastMissionsArgs.completedMap);
+      }
+    });
+  });
+
   function renderMissionList(missions, activeId, completedMap) {
+    lastMissionsArgs = { missions, activeId, completedMap };
     if (!missionListEl) return;
     missionListEl.innerHTML = "";
-    for (const m of missions) {
+    const filtered =
+      currentRoleFilter === "all" ? missions : missions.filter((m) => m.role === currentRoleFilter);
+    for (const m of filtered) {
       const card = document.createElement("button");
       card.type = "button";
       card.className = "mission-card" + (m.id === activeId ? " active" : "");
       const done = completedMap?.get(m.id);
       const veh = VEHICLES.find((v) => v.id === m.vehicleId)?.shortName || m.vehicleId;
-      const gradeHtml = done ? `<span class="mc-grade">Grade ${done.grade} · ${done.timeSec}s</span>` : `<span style="font-size:10px;color:#94a3b8">${veh}</span>`;
-      card.innerHTML = `<div class="mc-top"><span>${m.title}</span>${gradeHtml}</div><div class="mc-school">${m.school} · ${m.stops.length} stops · Par ${m.parSec}s</div><div class="mc-desc">${m.summary}</div>`;
+      const roleClass = m.role === "parent" ? "parent" : "undergrad";
+      const roleBadge = `<span class="mc-role ${roleClass}">${m.roleLabel || "Campus"}</span>`;
+      const gradeHtml = done
+        ? `<span class="mc-grade">Dean's List ${done.grade} · ${done.timeSec}s</span>`
+        : `<span style="font-size:10px;color:#94a3b8">${veh}</span>`;
+      card.innerHTML = `<div class="mc-top"><span>${roleBadge}${m.title}</span>${gradeHtml}</div><div class="mc-school">${m.school} · ${m.stops.length} stops · Par ${m.parSec}s</div><div class="mc-desc">${m.summary}</div>`;
       card.addEventListener("click", () => {
         toggleMissionsPanel(false);
         callbacks.onStartMission?.(m.id);
@@ -345,7 +367,8 @@ export function createHUD(callbacks) {
       mbObjective.textContent = status.objective;
       mbMeta.textContent = `${distStr} remaining${status.route?.nextStreet ? ` · via ${status.route.nextStreet}` : ""}`;
     } else {
-      mbTitle.textContent = `${status.title} (${status.stopIndex + 1}/${status.stopTotal})`;
+      const roleTag = status.roleLabel ? `[${status.roleLabel}] ` : "";
+      mbTitle.textContent = `${roleTag}${status.title} (${status.stopIndex + 1}/${status.stopTotal})`;
       mbObjective.textContent = status.objective;
       mbMeta.textContent = `${distStr} · ${mins}:${secs} / Par ${status.parSec}s${status.impacts ? ` · ${status.impacts} bumps` : " · Clean driving"}`;
     }

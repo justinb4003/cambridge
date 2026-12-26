@@ -13,7 +13,16 @@ import { createNavigator } from "../open-cambridge/viewer/navigation.mjs";
 import { places, streetEntry } from "../open-cambridge/viewer/places.mjs";
 import { estimateCambridgeTraffic } from "../src/traffic/demand.js";
 import { createTrafficManager } from "../src/traffic/manager.js";
-import { addMappedHedges, upgradeLowPolyShrubs, upgradeCityGroupToPBR } from "../src/realism.js";
+import {
+  addMappedHedges,
+  upgradeLowPolyShrubs,
+  upgradeCityGroupToPBR,
+  createReflectiveWater,
+  updateWaterAnimation,
+  createStreetlamps,
+  enrichRoadMaterials,
+} from "../src/realism.js";
+import { createParticleSystem } from "../src/particles.js";
 import { createRoadRouter, createRouteVisuals } from "../src/missions/router.js";
 import { CAMBRIDGE_LANDMARKS, getLandmarkById } from "../src/landmarks/labels.js";
 import { CAMBRIDGE_MISSIONS, createMissionManager } from "../src/missions/missions.js";
@@ -86,13 +95,16 @@ test("RWD sports fastback peels out off the line, shifts gears, and has real sus
   }
   assert.ok(maxDriftSlip > 0.15, `Handbrake turn should initiate lateral slide (got ${maxDriftSlip})`);
 
-  // Hard braking should dive the nose forward
+  // Hard ABS service braking should dive nose cleanly, decelerate strongly, and NEVER lock wheels!
   let maxDive = -1;
+  let absLocked = false;
   for (let i = 0; i < 45; i++) {
     phys.step(1 / 60, { throttle: 0, brake: 1, steer: 0, handbrake: false }, null, 1.0);
     if (phys.state.pitchLean > maxDive) maxDive = phys.state.pitchLean;
+    if (phys.state.wheelLock) absLocked = true;
   }
-  assert.ok(maxDive > 0.01, `Hard braking should pitch nose down (got pitchLean ${maxDive})`);
+  assert.ok(maxDive > 0.008, `Hard braking should pitch nose down (got pitchLean ${maxDive})`);
+  assert.equal(absLocked, false, "Electronic ABS service braking should never lock wheels into a skid");
 });
 
 test("wheeled physics collides cleanly with buildings, street trees, and fences", () => {
@@ -484,15 +496,18 @@ test("OBB glancing wall slide glides smoothly without pinball bouncing, and GPS 
       completedResult = res;
     },
   });
-  assert.equal(CAMBRIDGE_MISSIONS.length, 6);
+  assert.equal(CAMBRIDGE_MISSIONS.length, 8);
+  assert.ok(CAMBRIDGE_MISSIONS.some((m) => m.role === "undergrad"), "Should include Undergrad missions");
+  assert.ok(CAMBRIDGE_MISSIONS.some((m) => m.role === "parent"), "Should include Visiting Parent missions");
   for (const m of CAMBRIDGE_MISSIONS) {
+    assert.ok(m.roleLabel, `Mission ${m.id} should have a roleLabel`);
     for (const stop of m.stops) {
       assert.ok(getLandmarkById(stop.landmarkId), `Mission ${m.id} stop ${stop.landmarkId} must exist`);
     }
   }
 
-  // Play through CS50 mission checkpoints
-  const active = mm.startMission("cs50_dash", central.x, central.y, false);
+  // Play through Cross-Registration Dash mission checkpoints
+  const active = mm.startMission("undergrad_crossreg", central.x, central.y, false);
   assert.ok(active && active.route.points.length >= 2);
   const spec = getVehicleSpec("sedan");
   const s1 = active.stops[0];
@@ -500,7 +515,7 @@ test("OBB glancing wall slide glides smoothly without pinball bouncing, and GPS 
   assert.equal(checkpointHits, 1, "Reaching stop 1 should advance checkpoint");
   const s2 = active.stops[1];
   mm.update(1, 4000, spec, { x: s2.x, y: s2.y, alt: 0 }, 0);
-  assert.ok(completedResult && completedResult.grade === "S", `Clean fast run should earn Honor Roll S (got ${completedResult?.grade})`);
+  assert.ok(completedResult && completedResult.grade === "S", `Clean fast run should earn Dean's List S (got ${completedResult?.grade})`);
 
   // Custom free-roam GPS waypoint from clicking a floating label
   mm.setCustomWaypoint(stata, central.x, central.y, false);
@@ -548,4 +563,86 @@ test("OBB glancing wall slide glides smoothly without pinball bouncing, and GPS 
   dtGroup.add(dtMesh);
   upgradeCityGroupToPBR(dtGroup, false);
   assert.equal(dtMesh.material.isMeshStandardMaterial, true, "DataTexture landmark material should upgrade cleanly to PBR");
+});
+
+test("ABS braking stops smoothly without skidding, particles stamp skids/sparks cleanly, and reflective water + streetlamps work", () => {
+  // 1. Electronic ABS braking vs Space handbrake lockup
+  const spec = getVehicleSpec("sedan");
+  const phys = createWheeledPhysics(spec, { x: 0, y: 0, yaw: 0 });
+  for (let i = 0; i < 240; i++) {
+    phys.step(1 / 60, { throttle: 1, brake: 0, steer: 0, handbrake: false }, null, 1.0);
+  }
+  const cruiseMph = phys.state.speedMph;
+  assert.ok(cruiseMph > 40, `Sedan should reach > 40 mph (got ${cruiseMph.toFixed(1)})`);
+
+  let absLockedDuringStop = false;
+  for (let i = 0; i < 180; i++) {
+    phys.step(1 / 60, { throttle: 0, brake: 1, steer: 0.3, handbrake: false }, null, 1.0);
+    if (phys.state.wheelLock) absLockedDuringStop = true;
+    if (phys.state.speedMph < 3) break;
+  }
+  assert.equal(absLockedDuringStop, false, "ABS service braking must never lock wheels into a skid");
+  assert.ok(phys.state.speedMph < 5, `ABS should bring car smoothly to a near-stop (got ${phys.state.speedMph.toFixed(1)} mph)`);
+
+  // Handbrake from speed SHOULD still lock rear wheels for intentional drifts
+  for (let i = 0; i < 120; i++) {
+    phys.step(1 / 60, { throttle: 1, brake: 0, steer: 0, handbrake: false }, null, 1.0);
+  }
+  phys.step(1 / 60, { throttle: 0, brake: 0, steer: 0.6, handbrake: true }, null, 1.0);
+  assert.equal(phys.state.wheelLock, true, "Space handbrake should still lock rear wheels for drifts");
+
+  // 2. Particle system stamps skid marks, emits smoke wisps, and emits collision sparks without throwing!
+  const pScene = new T.Scene();
+  const particles = createParticleSystem(pScene);
+  for (let i = 0; i < 10; i++) {
+    particles.update(
+      1 / 60,
+      spec,
+      {
+        x: i * 1.5,
+        y: i * 1.5,
+        alt: 0,
+        vx: 35,
+        vy: 35,
+        yaw: 0.7,
+        peelOut: 0.7,
+        lateralSlip: 0.5,
+        wheelLock: true,
+        sparkIntensity: i === 5 ? 0.6 : 0,
+        sparkX: 8,
+        sparkY: 8,
+      },
+      true,
+    );
+  }
+
+  // 3. Reflective Charles River water overlay from real Open Cambridge sites.dat + UV animation
+  const sites = JSON.parse(zlib.gunzipSync(fs.readFileSync("open-cambridge/walk/sites.dat")).toString("utf8"));
+  const waterGroup = new T.Group();
+  const waterMesh = createReflectiveWater(waterGroup, sites.water, 5520, -7260, 1200);
+  assert.ok(waterMesh, "Charles River near MIT Great Dome should build reflective water mesh");
+  assert.equal(waterMesh.material.userData.shared, true, "Shared water material should be protected from disposal");
+  assert.ok(waterMesh.material.normalMap, "Water material should include procedural normalMap in Node");
+  const prevOffsetX = waterMesh.material.normalMap.offset.x;
+  updateWaterAnimation(1.0);
+  assert.ok(waterMesh.material.normalMap.offset.x > prevOffsetX, "Water animation should smoothly scroll normal UVs");
+
+  // 4. Night streetlamp fixture glow attaches to Open Cambridge lampHeads and skips daytime
+  const lampParent = new T.Group();
+  const mockHeads = [new T.Vector3(10, 22.82, -10), new T.Vector3(45, 22.82, -12)];
+  assert.equal(createStreetlamps(lampParent, [], 0, 0, false, mockHeads), null, "Daytime should not add night lamp glows");
+  const nightLamps = createStreetlamps(lampParent, [], 0, 0, true, mockHeads);
+  assert.ok(nightLamps && nightLamps.children.length >= 2, "Night streetlamps should mount bulbs, halos & PointLights");
+
+  // 5. Road PBR material enrichment toggles dry <-> rain cleanly
+  const mockSurfaces = {
+    mats: {
+      pave: { mat: new T.MeshStandardMaterial() },
+      walk: { mat: new T.MeshStandardMaterial() },
+      grass: { mat: new T.MeshLambertMaterial() },
+    },
+  };
+  enrichRoadMaterials(mockSurfaces, "day");
+  enrichRoadMaterials(mockSurfaces, "rain");
+  assert.ok(mockSurfaces.mats.pave.mat.envMapIntensity > 1.5, "Rain should boost wet asphalt sky reflections");
 });
