@@ -1,0 +1,10 @@
+{
+  "name": "Cambridge Driving School (CDS)",
+  "short_name": "CDS Cambridge",
+  "description": "Drive vehicles, complete university missions, and fly an FPV quadcopter across Open Cambridge 3D.",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0b1320",
+  "theme_color": "#0b1320"
+}
