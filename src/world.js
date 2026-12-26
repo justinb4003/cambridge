@@ -1,15 +1,30 @@
 // Open Cambridge 3D World Loader & Block Streamer.
+// Integrates the full upstream Open Cambridge 3D model:
+// - Real 1:1 USGS 3DEP Cambridge terrain elevation (data/terrain.json + terrain.js)
+// - 230+ illustrated District & Neighborhood buildings (Harvard, MIT, Kendall, Central, Porter, Inman, East, West)
+// - Hand-illustrated Massachusetts Ave corridor storefronts, signage, transit & autumn verge
+// - Harvard Square plaza paving, twin-globe lamps & storefronts
+// - Charles River Memorial Drive waterfront park, boathouses, paths & Killian Court
+// - ADA tactile crossing domes, curb ramps, STOP signs & neighborhood paving/markings
+// - Species-accurate City of Cambridge street tree inventory & backlit canopies
+// - 3D parallax illuminated building room interiors (architecture.js)
 // Coordinates: Three.js X = east (ft), Y = up (ft), Z = -north (ft).
 import * as T from "three";
-import { readCity } from "../open-cambridge/viewer/context.js";
+import { dataFile, readCity } from "../open-cambridge/viewer/context.js";
 import { createNavigator } from "../open-cambridge/viewer/navigation.mjs";
 import { places, streetEntry } from "../open-cambridge/viewer/places.mjs";
 import furnitureObjects from "../open-cambridge/walk/furniture.json";
 import { drawGround } from "../open-cambridge/viewer/ground.js";
 import { streetMaterials } from "../open-cambridge/viewer/surfaces.js";
+import { blockFinish, neighborhoodMaterials } from "../open-cambridge/viewer/walk-paving.mjs";
+import { drawTactile } from "../open-cambridge/viewer/tactile.mjs";
+import { rampGrades } from "../open-cambridge/viewer/ramp-grades.mjs";
+import { drawApproachSigns } from "../open-cambridge/viewer/approach-signs.mjs";
 import { streetscape } from "../open-cambridge/viewer/intersection.js";
-import { houses, ensureTiles, hasModel } from "../open-cambridge/viewer/houses.js";
-import { greenery } from "../open-cambridge/viewer/green.js";
+import { houses, ensureTiles, hasModel, setFacadeSharpness } from "../open-cambridge/viewer/houses.js";
+import { art } from "../open-cambridge/viewer/architecture.js";
+import { greenery, generateTrees } from "../open-cambridge/viewer/green.js";
+import { treeIndex } from "../open-cambridge/viewer/tree-records.mjs";
 import { materials, sky } from "../open-cambridge/viewer/finishes.js";
 import { createLighting, lightName } from "../open-cambridge/viewer/lighting.js";
 import { addPilot } from "../open-cambridge/viewer/pilot.js";
@@ -22,6 +37,47 @@ import {
   oldFence,
   oldVestibule,
 } from "../open-cambridge/viewer/foundry.mjs";
+import {
+  districtSites,
+  districtLayer,
+  districtHeight,
+  stationWork,
+} from "../open-cambridge/viewer/districts.mjs";
+import { gateOpenings, gates } from "../open-cambridge/viewer/neighborhood-gates.mjs";
+import { courtPlantings } from "../open-cambridge/viewer/neighborhood-gardens.mjs";
+import { addDecks } from "../open-cambridge/viewer/neighborhoods/decks.mjs";
+import { useHouseShell, studyRoofs } from "../open-cambridge/viewer/residential-studies.mjs";
+import { onAvenue, avenueLayer, isAvenueStudy } from "../open-cambridge/viewer/avenue.mjs";
+import { studyFor } from "../open-cambridge/viewer/avenue-catalog.mjs";
+import { campusCanopy } from "../open-cambridge/viewer/avenue-campus.mjs";
+import { canopyLight, autumnVerge } from "../open-cambridge/viewer/avenue-verge.mjs";
+import {
+  addHarvardSquare,
+  drawnHere,
+  oldPlaza,
+  paveSquare,
+  squareLamps,
+  twinGlobe,
+} from "../open-cambridge/viewer/harvard-square.js";
+import { nearHarvard } from "../open-cambridge/viewer/harvard-square-data.mjs";
+import {
+  riverPark,
+  nearMemorial,
+  memorialRecords,
+  illustrateBank,
+  localStreets,
+} from "../open-cambridge/viewer/memorial-layer.mjs";
+import {
+  buildingSite,
+  createTerrain,
+  drapeGeometry,
+  drapeGround,
+  drapeDetails,
+  drapeSquareDetails,
+  drapeProps,
+  drapeTrees,
+  seatBuildings,
+} from "../open-cambridge/viewer/terrain.js";
 import { createCityCollision } from "./collision.js";
 import {
   upgradeCityGroupToPBR,
@@ -39,6 +95,7 @@ const near = (b, x, y, r) => x + r >= b[0] && x - r <= b[2] && y + r >= b[1] && 
 export const LIGHTING_MODES = [
   { id: "day", label: "Bright Day" },
   { id: "golden", label: "Golden Hour" },
+  { id: "autumn", label: "New England Autumn" },
   { id: "morning", label: "Morning" },
   { id: "springAfterRain", label: "Spring Sky" },
   { id: "blueHourEmber", label: "Blue Hour" },
@@ -68,14 +125,48 @@ function disposeGroup(scene, group) {
     }
   });
   for (const m of matsToFree) {
-    if (m.map && !m.map.userData?.shared) m.map.dispose();
+    if (m.map && !m.userData?.sharedMap && !m.map.userData?.shared) m.map.dispose();
     m.dispose();
   }
 }
 
 export async function createCambridgeWorld(scene, renderer, onProgress = () => {}) {
-  onProgress("Loading Cambridge streets, parcels & footprints…");
-  const { P, B, water, streets } = await readCity();
+  const isMobile = typeof window !== "undefined" && window.innerWidth < 700;
+  onProgress("Loading Cambridge streets, 1:1 terrain & footprints…");
+
+  const supplement = (url) =>
+    dataFile(url).catch((e) => {
+      console.warn("Optional Open Cambridge layer unavailable:", url, e);
+      return null;
+    });
+
+  const [cityData, measuredTerrain, sidewalkData, treeInventory, paintData] = await Promise.all([
+    readCity(),
+    fetch("data/terrain.json")
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+    supplement("walk/sidewalks.json.gz"),
+    supplement("walk/tree-inventory.json.gz"),
+    supplement("walk/neighborhood-paint.json.gz"),
+  ]);
+
+  const { P, B, water, streets } = cityData;
+  const treeRecords = treeIndex(streets.trees, treeInventory);
+
+  let terrain = { enabled: false, elevationAt: () => 0, slopeAt: () => [0, 0] };
+  if (measuredTerrain) {
+    try {
+      terrain = createTerrain(measuredTerrain, water);
+    } catch (e) {
+      console.warn("Invalid Cambridge terrain grid, using flat ground:", e);
+    }
+  }
+
+  const byId = new Map();
+  for (const b of B) byId.set(b[0], byId.has(b[0]) ? null : b);
+  const byRow = new Map(B.map((b) => [b[4], b]));
+  const terrainSites = new Map();
+
   const nav = createNavigator(streets.paths);
   const collision = createCityCollision(B, streets.perimeters, {
     lights: streets.lights,
@@ -83,6 +174,7 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     water,
     curbs: streets.curbs,
     streets,
+    terrain,
   });
 
   scene.background = new T.Color("#cfe6ee");
@@ -97,28 +189,40 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
 
   const lighting = createLighting(sun, fill, skybox, scene.fog, scene.background);
   sun.castShadow = true;
-  sun.shadow.mapSize.setScalar(2048);
+  sun.shadow.mapSize.setScalar(isMobile ? 1024 : 2048);
   Object.assign(sun.shadow.camera, {
-    left: -150,
-    right: 150,
-    bottom: -150,
-    top: 150,
+    left: -155,
+    right: 155,
+    bottom: -155,
+    top: 155,
     near: 1,
-    far: 820,
+    far: 860,
   });
   sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.normalBias = 0.08;
-  sun.shadow.bias = -0.00035;
+  sun.shadow.bias = -0.00038;
+
+  const sharpness = Math.min(8, renderer.capabilities?.getMaxAnisotropy?.() || 4);
+  setFacadeSharpness(sharpness);
 
   const baseMats = materials();
-  for (const v of Object.values(baseMats)) v.mat.userData.shared = true;
-  const surfaces = streetMaterials(baseMats, 1024);
+  for (const v of Object.values(baseMats)) {
+    if (v.mat.map) v.mat.map.anisotropy = sharpness;
+    v.mat.userData.shared = true;
+  }
+  const surfaces = streetMaterials(baseMats, isMobile ? 512 : 1024, sharpness);
+  // Enable Open Cambridge's architectural contact shade & 3D parallax illuminated building interiors!
+  art.on.value = 1;
 
   let currentLight = "day";
   let ground = null;
   let solids = null;
   let trees = null;
   let lamps = null;
+  let river = null;
+  let riverStreets = null;
+  let district = null;
+  let avenue = null;
   let anchor = [Infinity, Infinity];
   let shadowAnchor = [Infinity, Infinity];
   let loading = false;
@@ -128,24 +232,32 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
   let mapShapes = [];
   let mapLots = [];
 
+  function aimSun(x, y) {
+    lighting.aim(x, y);
+    const elev = terrain.elevationAt(x, y);
+    sun.position.y += elev;
+    sun.target.position.y += elev;
+  }
+
   function setLighting(id) {
     currentLight = lightName(id);
     lighting.set(currentLight, false, false);
     const isDusk = currentLight === "blueHourEmber" || currentLight === "rain";
 
-    // Photographic sun-to-fill contrast (replaces Open Cambridge's washed-out pastel fill!)
+    // Photographic sun-to-fill contrast (replaces washed-out pastel fill while keeping vivid Autumn/Golden skies!)
     fill.intensity *= isDusk ? 0.52 : 0.56;
-    sun.intensity *= isDusk ? 0.95 : 1.18;
+    sun.intensity *= isDusk ? 0.95 : 1.16;
     scene.fog.density = isDusk ? 0.00085 : 0.00052;
 
     enrichRoadMaterials(surfaces, currentLight);
     setNightWindowsIntensity(isDusk);
 
     if (trees) lighting.tintTrees(trees);
+    if (avenue?.brookTrees) lighting.tintTrees(avenue.brookTrees);
     if (Number.isFinite(anchor[0])) {
       disposeGroup(scene, lamps);
       lamps = createStreetlamps(scene, streets.lights, anchor[0], anchor[1], isDusk, ground?.userData?.lampHeads);
-      lighting.aim(anchor[0], anchor[1]);
+      aimSun(anchor[0], anchor[1]);
       renderer.shadowMap.needsUpdate = true;
     }
     return currentLight;
@@ -157,7 +269,7 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     if (!force && (loading || Math.hypot(x - anchor[0], y - anchor[1]) < 210)) {
       // Still move shadow frustum smoothly as vehicle drives
       if (Math.hypot(x - shadowAnchor[0], y - shadowAnchor[1]) > 35) {
-        lighting.aim(x, y);
+        aimSun(x, y);
         renderer.shadowMap.needsUpdate = true;
         shadowAnchor = [x, y];
       }
@@ -167,29 +279,82 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     const seq = ++stamp;
     loading = true;
     try {
-      try {
-        await ensureTiles(x, y);
-      } catch {
-        // Fallback volumes still render cleanly
-      }
+      const bank = nearMemorial(x, y);
+      const [, records] = await Promise.all([
+        ensureTiles(x, y).catch(() => 0),
+        bank ? memorialRecords() : Promise.resolve(null),
+      ]);
       if (seq !== stamp) return false;
 
       const g = new T.Group();
       const h = new T.Group();
       const t = new T.Group();
 
-      const blockRadius = 860;
+      const blockRadius = 820;
       const group = B.filter((b) => near(b.box, x, y, blockRadius));
 
-      drawGround(g, streets, water, x, y, surfaces.mats);
-      createReflectiveWater(g, water, x, y, 740);
-      surfaces.bake(g, group, x, y);
+      const along = onAvenue(streets, x, y);
+      const harvard = nearHarvard(x, y);
+      const finish = blockFinish(streets, sidewalkData, paintData, x, y, along);
+      const nextMats =
+        bank && !along
+          ? surfaces.waterfront
+          : finish && !along
+            ? (surfaces.neighborhood ??= neighborhoodMaterials(surfaces.mats))
+            : surfaces.mats;
+      const fixtures = finish ? Object.assign(Object.create(nextMats), nextMats, { fittedStreet: true }) : nextMats;
+
+      if (bank) riverStreets ??= localStreets(streets);
+      const local = bank ? riverStreets : streets;
+
+      const frontages = districtSites(group, x, y, isMobile, hasModel, drawnHere);
+      const studies = along ? group.filter(studyFor) : [];
+      const omitPilot = along ? new Set(studies.filter((b) => byId.get(b[0]) === b).map((b) => b[0])) : null;
+
+      // Ground, sidewalks, paving, crosswalk markings, tactile domes, curb ramps & STOP signs!
+      const fittings = drawGround(
+        g,
+        local,
+        water,
+        x,
+        y,
+        nextMats,
+        null,
+        along,
+        bank,
+        false,
+        harvard ? twinGlobe : undefined,
+        finish,
+      );
+      if (finish) {
+        drawTactile(g, x, y);
+        rampGrades(g, x, y);
+      }
+      drawApproachSigns(g, x, y);
+      if (harvard) {
+        paveSquare(g, x, y, false);
+        squareLamps(g, streets.lights);
+      }
+
+      // Add reflective water overlay for Fresh Pond / ponds (Memorial Drive draws its own animated Charles River!)
+      let waterMesh = null;
+      if (!bank) {
+        waterMesh = createReflectiveWater(g, water, x, y, 740);
+      }
+
+      const pavement = { children: g.children.slice(), userData: g.userData };
+      if (fittings) g.add(fittings);
+      const surfaceCount = g.children.length;
 
       const foundry = hasModel(foundryRow) && group.find(isFoundry);
       const study = foundry ? { building: foundry, omitVertex: oldVestibule } : null;
-      // Skip perimeters.js low-poly icosahedron hedges — we render lush botanical hedges below!
-      const omitPerimeter = (id, kind, path) => kind === "HEDGE" || (foundry && oldFence(id, kind, path));
-      streetscape(g, streets, x, y, baseMats, omitPerimeter);
+      // Skip perimeters.js low-poly icosahedron hedges (we render lush botanical hedges) + obsolete fences!
+      const omitPerimeter = (id, kind, path) =>
+        kind === "HEDGE" ||
+        (foundry && oldFence(id, kind, path)) ||
+        oldPlaza(id, kind, path) ||
+        stationWork(frontages, id, kind, path);
+      streetscape(g, streets, x, y, fixtures, omitPerimeter, gateOpenings(frontages, gates));
       if (foundry) h.add(createFoundryFront());
 
       if (!surfaces.mats.glass.mat.userData.reflective) {
@@ -199,32 +364,170 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
         surfaces.mats.glass = { ...baseMats.glass, mat: glass };
       }
 
-      const pilot = addPilot(h, x, y, 520, (mat) => reflectSky(mat, lighting.windowSky));
-      // Omit ground-extruded OVHD-WALKWAY skybridges (houses.js draws them from y=0 as giant untextured white blocks over roads!)
-      const solidBuildings = group.filter((b) => b[2] !== "OVHD-WALKWAY");
-      houses(h, addLandmarks(h, solidBuildings, false), pilot, surfaces.mats, false, streets, x, y, study);
+      // Pilot architecture, Campus landmarks, Memorial Drive riverfront buildings, Mass Ave & District layers!
+      const pilot = addPilot(h, x, y, 500, (mat) => reflectSky(mat, lighting.windowSky), omitPilot);
+      // Omit ground-extruded OVHD-WALKWAY skybridges unless illustrated by a district study (e.g. Kendall links!)
+      const solidBuildings = group.filter((b) => b[2] !== "OVHD-WALKWAY" || frontages?.has(b[4]));
+      const ordinary = addLandmarks(h, solidBuildings, false);
 
-      // Street trees (sync exact rendered set to collision engine so every visible tree is solid!)
-      const flora = greenery(T, t, 0, { castShadows: true });
-      const points = streets.trees.filter(
-        (p) => Math.abs(p[0] - 10 * x) < 4200 && Math.abs(p[1] - 10 * y) < 4200,
+      const reserved = new Set(studies.map((b) => b[4]));
+      if (records) {
+        for (const b of ordinary) {
+          if (b.business?.peak || (near(b.box, x, y, 250) && useHouseShell(b, records.get(b[4]), hasModel(b[4])))) {
+            reserved.add(b[4]);
+          }
+        }
+      }
+      if (frontages) for (const row of frontages.keys()) reserved.add(row);
+      const nextBankRows = records ? illustrateBank(h, ordinary, byRow, records, pilot, reserved) : null;
+
+      const loaded = along && nextBankRows ? new Set(group) : null;
+      if (loaded) for (const row of nextBankRows) loaded.add(byRow.get(row));
+      const street = along
+        ? avenueLayer({
+            all: B,
+            near: loaded ? [...loaded] : group,
+            streets,
+            x,
+            y,
+            ground: g,
+            group: h,
+            mats: fixtures,
+            sky: lighting.windowSky,
+            mobile: isMobile,
+            textured: true,
+            square: harvard,
+            displayHeight: (b) => districtHeight(b, frontages),
+          })
+        : null;
+
+      // Drape ground, water, street props, fittings & Mass Ave street life onto real 1:1 Cambridge hills!
+      drapeGround(pavement, terrain, x, y);
+      drapeProps(g, terrain, surfaceCount);
+      if (fittings) drapeDetails(fittings, terrain);
+      if (street) drapeDetails(street.life, terrain);
+      surfaces.bake(pavement, group, x, y);
+
+      const remaining = nextBankRows ? ordinary.filter((b) => !nextBankRows.has(b[4])) : ordinary;
+      const squareStart = h.children.length;
+      const mine = harvard
+        ? addHarvardSquare(h, remaining, x, y, nextMats, false, along ? isAvenueStudy : null)
+        : remaining;
+      if (harvard) drapeSquareDetails(h, squareStart, terrain);
+
+      const nextDistrict = districtLayer({
+        sites: frontages,
+        group: h,
+        near: group,
+        streets,
+        x,
+        y,
+        ground: g,
+        walk: nextMats.walk,
+        terrain,
+        sky: lighting.windowSky,
+        mobile: isMobile,
+        field: street?.field,
+        riseAt: terrain.enabled
+          ? (b, east, north) => {
+              if (!terrainSites.has(b)) terrainSites.set(b, buildingSite(b, terrain, streets));
+              return terrain.elevationAt(east, north) - terrainSites.get(b).base;
+            }
+          : undefined,
+      });
+
+      houses(h, mine, pilot, nextMats, false, streets, x, y, study, street, null, nextDistrict);
+      if (nextBankRows || pilot.size) studyRoofs(h, byId, byRow, nextBankRows, records, x, y);
+
+      const aprons = nextDistrict?.finish();
+      if (aprons && terrain.enabled) aprons.geometry = drapeGeometry(aprons.geometry, terrain, [x, y]);
+      street?.finish();
+
+      // Seat every building, landmark, storefront, foundation & trim cleanly onto the measured hill elevation!
+      seatBuildings(h, terrain, {
+        find: (row) => byRow.get(row),
+        byId: (id) => byId.get(id),
+        streets,
+        mats: nextMats,
+        plain: false,
+        sites: terrainSites,
+      });
+      addDecks(h, ordinary, terrain, streets, x, y);
+
+      // Species-accurate City of Cambridge street trees, courtyard plantings & lush botanical hedges!
+      const orderedTrees = [];
+      const points = local.trees.filter(
+        (p) => Math.abs(p[0] - 10 * x) < 3800 && Math.abs(p[1] - 10 * y) < 3800,
       );
       const dist2 = (a) => (a[0] * 0.1 - x) ** 2 + (a[1] * 0.1 - y) ** 2;
       points.sort((a, b) => dist2(a) - dist2(b));
-      const renderedTrees = points.slice(0, 145);
-      for (const p of renderedTrees) flora.tree(p[0] * 0.1, -p[1] * 0.1, p[2] || 11);
-      // Lush layered botanical hedges along real mapped City of Cambridge hedge runs
-      addMappedHedges(flora, t, streets.perimeters, x, y, 355);
-      flora.finish();
+      const renderedTrees = points.slice(0, isMobile ? 75 : 125);
+      for (const p of renderedTrees) {
+        orderedTrees.push([p[0] * 0.1, -p[1] * 0.1, p[2] || 11, false, ...(treeRecords.get(p) || [])]);
+      }
+      if (along) {
+        campusCanopy({ tree: (...pt) => orderedTrees.push(pt) }, x, y, isMobile);
+      }
+      courtPlantings(
+        frontages,
+        {
+          tree: (...pt) => orderedTrees.push(pt),
+          shrub: (...pt) => orderedTrees.push(["shrub", ...pt]),
+        },
+        x,
+        y,
+        isMobile,
+      );
+
+      const flora = greenery(T, t, 0, { castShadows: true });
+      const hedgeGroup = new T.Group();
+      hedgeGroup.name = "CambridgeLushHedges";
+      // Feed lush mapped Cambridge hedge foliage cards directly into `orderedTrees` + sculpted cores into `hedgeGroup`
+      addMappedHedges(
+        { shrub: (...pt) => orderedTrees.push(["shrub", ...pt]) },
+        hedgeGroup,
+        streets.perimeters,
+        x,
+        y,
+        355,
+      );
+      flora.finish(generateTrees(T, orderedTrees, 0, true));
+      drapeTrees(t, terrain);
+      if (hedgeGroup.children.length > 0) {
+        drapeDetails(hedgeGroup, terrain);
+        t.add(hedgeGroup);
+      }
+      if (along) {
+        canopyLight(t);
+        const leaves = autumnVerge(g.userData.localCurbs, x, y, isMobile);
+        if (leaves) {
+          drapeDetails(leaves, terrain);
+          g.add(leaves);
+        }
+      }
       lighting.tintTrees(t);
+      if (street?.brookTrees) lighting.tintTrees(street.brookTrees);
       collision.setActiveTrees(renderedTrees);
 
-      // Upgrade all streamed Open Cambridge Lambert buildings, roofs, porches & streetscapes to PBR
-      // plus upgrade any low-poly landmark bushes (e.g. Harvard Yard / Widener) to organic foliage!
+      // Upgrade remaining plain Lambert materials to PBR (preserving custom GLSL shaders!) + low-poly bushes!
       const isDusk = currentLight === "blueHourEmber" || currentLight === "rain";
       upgradeCityGroupToPBR(g, isDusk);
       upgradeCityGroupToPBR(h, isDusk);
       upgradeLowPolyShrubs(h);
+
+      // Mount / toggle Memorial Drive Charles River waterfront park
+      if (bank && !river) {
+        river = riverPark(scene, true);
+        drapeDetails(river, terrain);
+      }
+      if (river) river.visible = bank;
+      lighting.corridor(bank || along || Boolean(nextDistrict));
+
+      // Swap cleanly and dispose old block & GPU resources
+      district?.dispose();
+      district = nextDistrict;
+      avenue?.field?.texture?.dispose();
+      avenue = street;
 
       disposeGroup(scene, ground);
       disposeGroup(scene, solids);
@@ -238,7 +541,7 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
 
       anchor = [x, y];
       shadowAnchor = [x, y];
-      lighting.aim(x, y);
+      aimSun(x, y);
       renderer.shadowMap.needsUpdate = true;
 
       mapRoads = streets.paths.filter((r) => near(r.box, x, y, 750));
@@ -252,11 +555,11 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
   }
 
   function updateSky(x, y, dt = 0.016) {
-    skybox.position.set(x, 0, -y);
+    skybox.position.set(x, terrain.elevationAt(x, y), -y);
     updateWaterAnimation(dt);
-    // Keep shadow frustum smoothly centered on the player so car & building shadows stay sharp
+    // Keep shadow frustum smoothly centered on the player so car & building shadows stay sharp on hills
     if (Math.hypot(x - shadowAnchor[0], y - shadowAnchor[1]) > 8) {
-      lighting.aim(x, y);
+      aimSun(x, y);
       renderer.shadowMap.needsUpdate = true;
       shadowAnchor = [x, y];
     }
@@ -281,6 +584,7 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     return {
       x: sample.x,
       y: sample.y,
+      alt: collision.getGroundHeight(sample.x, sample.y),
       yaw,
       streetName: sample.name || spot.label,
       spot,
@@ -295,16 +599,13 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     return {
       x: s.x,
       y: s.y,
+      alt: collision.getGroundHeight(s.x, s.y),
       yaw: Math.atan2(s.dx, s.dy),
       streetName: s.name || "Cambridge",
     };
   }
 
   // Real City of Cambridge, MA statutory speed limits (MGL Ch. 90 §17C):
-  // - 20 MPH Safety Zones: dense campus/square pedestrian cores & CRLS school zone
-  // - 35 MPH DCR Parkways: Memorial Dr, Alewife Brook Pkwy
-  // - 30 MPH Parkways & Bridges: Fresh Pond Pkwy, Monsignor O'Brien Hwy, Cambridge Pkwy, Bridges
-  // - 25 MPH Citywide Statutory Default: Mass Ave, Broadway, Hampshire, Cambridge St & local streets
   const SAFETY_ZONES_20 = [
     [-1873, -1612, 460], // Harvard Square
     [-1080, -1350, 480], // Harvard Yard / Science Center
@@ -354,6 +655,8 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     B,
     streets,
     nav,
+    terrain,
+    getElevationAt: (x, y) => terrain.elevationAt(x, y),
     collision,
     streamAt,
     updateSky,

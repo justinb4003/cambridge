@@ -175,6 +175,16 @@ export function createPostFX(renderer, scene, camera, isMobile) {
       u.uVignette.value = 0.3;
       u.uTintShadows.value.setHex(0x16182c);
       u.uTintHighlights.value.setHex(0xffd79c);
+    } else if (lightId === "autumn") {
+      renderer.toneMappingExposure = 0.96;
+      bloomPass.strength = isMobile ? 0.22 : 0.28;
+      bloomPass.threshold = 0.9;
+      u.uContrast.value = 1.13;
+      u.uSaturation.value = 0.98;
+      u.uWarmth.value = 0.06;
+      u.uVignette.value = 0.26;
+      u.uTintShadows.value.setHex(0x13223b);
+      u.uTintHighlights.value.setHex(0xffe7c2);
     } else if (lightId === "blueHourEmber") {
       renderer.toneMappingExposure = 1.06;
       bloomPass.strength = isMobile ? 0.42 : 0.56;

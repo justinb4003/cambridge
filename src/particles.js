@@ -102,7 +102,7 @@ export function createParticleSystem(scene) {
   const skidDummy = new T.Object3D();
   const prevTirePos = new Map();
 
-  function stampSkid(key, wx, wy, tireWidth, active) {
+  function stampSkid(key, wx, wy, alt, tireWidth, active) {
     const prev = prevTirePos.get(key);
     if (!active) {
       prevTirePos.delete(key);
@@ -116,7 +116,7 @@ export function createParticleSystem(scene) {
         const mx = (wx + prev.x) * 0.5;
         const my = (wy + prev.y) * 0.5;
         const heading = Math.atan2(dx, dy);
-        skidDummy.position.set(mx, 0.08, -my);
+        skidDummy.position.set(mx, (alt || 0) + 0.08, -my);
         skidDummy.rotation.set(0, -heading, 0);
         skidDummy.scale.set(tireWidth, 1, dist + 0.3);
         skidDummy.updateMatrix();
@@ -221,7 +221,7 @@ export function createParticleSystem(scene) {
       for (const side of [-1, 1]) {
         const wx = state.x - sinY * rearDist + cosY * (side * halfTrack);
         const wy = state.y - cosY * rearDist - sinY * (side * halfTrack);
-        stampSkid(side < 0 ? "rl" : "rr", wx, wy, tireW, leavingMarks);
+        stampSkid(side < 0 ? "rl" : "rr", wx, wy, state.alt || 0, tireW, leavingMarks);
       }
 
       // Subtle translucent smoke wisps ONLY on genuine heavy wheelspin / hard drift / lockup
@@ -234,7 +234,7 @@ export function createParticleSystem(scene) {
           const wy = state.y - cosY * rearDist - sinY * (side * halfTrack);
           spawnWisp(
             wx + (Math.random() - 0.5) * 0.35,
-            0.48,
+            (state.alt || 0) + 0.48,
             -wy + (Math.random() - 0.5) * 0.35,
             (Math.random() - 0.5) * 2.5 - sinY * (state.peelOut * 4.5),
             0.9 + slipIntensity * 1.4,

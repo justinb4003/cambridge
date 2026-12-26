@@ -57,7 +57,7 @@ export function createWheeledPhysics(spec, spawn) {
     category: "wheeled",
     x: spawn.x,
     y: spawn.y,
-    alt: 0,
+    alt: spawn.alt ?? 0,
     vx: 0,
     vy: 0,
     vz: 0,
@@ -110,17 +110,19 @@ export function createWheeledPhysics(spec, spawn) {
 
   let roadBumpPhase = 0;
   let smoothAFwd = 0;
-  let prevWheelH = [0, 0, 0, 0];
+  let prevWheelOff = [0, 0, 0, 0];
   let wheelCurbCooldown = [0, 0, 0, 0];
+  let wheelsSeeded = false;
   let terrainPitch = 0;
   let terrainRoll = 0;
 
   function resetTo(pose) {
     state.x = pose.x;
     state.y = pose.y;
-    state.alt = 0;
-    prevWheelH = [0, 0, 0, 0];
+    state.alt = pose.alt ?? 0;
+    prevWheelOff = [0, 0, 0, 0];
     wheelCurbCooldown = [0, 0, 0, 0];
+    wheelsSeeded = false;
     terrainPitch = 0;
     terrainRoll = 0;
     state.vx = 0;
@@ -407,7 +409,9 @@ export function createWheeledPhysics(spec, spawn) {
     // --- 8. Sum Forces & Yaw Torque (lbf -> ft/s^2 via massSlugs) ---
     const cosS = Math.cos(state.steerAngle);
     const sinS = Math.sin(state.steerAngle);
-    const totalFx = frontLong.fx * cosS - fyFront * sinS + rearLong.fx - fAero - fRoll;
+    // Real hill grade gravity component (terrainPitch < 0 uphill -> pulls slightly back)
+    const fGrade = totalWeight * Math.sin(terrainPitch);
+    const totalFx = frontLong.fx * cosS - fyFront * sinS + rearLong.fx - fAero - fRoll + fGrade;
     const totalFy = frontLong.fx * sinS + fyFront * cosS + fyRear;
     const totalMz = (frontLong.fx * sinS + fyFront * cosS) * lFront - fyRear * lRear + yawDampTorque;
 
@@ -570,6 +574,7 @@ export function createWheeledPhysics(spec, spawn) {
         [-lRear, halfTrack], // RR
       ];
       const curH = [0, 0, 0, 0];
+      const curOff = [0, 0, 0, 0];
       const spd = Math.hypot(state.vx, state.vy);
       let climbed = false;
       let dropped = false;
@@ -581,13 +586,17 @@ export function createWheeledPhysics(spec, spawn) {
         const wx = state.x + sinY * lf + cosY * lr;
         const wy = state.y + cosY * lf - sinY * lr;
         const h = collision.getGroundHeight(wx, wy);
+        const off =
+          typeof collision.getSurfaceOffset === "function" ? collision.getSurfaceOffset(wx, wy) : h;
         curH[i] = h;
-        const dh = h - prevWheelH[i];
+        curOff[i] = off;
+
+        if (!wheelsSeeded) continue;
 
         // ONLY treat road (<= 0.08 ft) -> raised sidewalk/island (>= 0.35 ft) at a mapped curb as a curb step!
-        // Grass, lawns, and parcel seams roll completely freely with zero barrier resistance!
-        const isTrueCurbStepUp = prevWheelH[i] <= 0.08 && h >= 0.35 && wheelCurbCooldown[i] <= 0;
-        const isTrueCurbStepDown = prevWheelH[i] >= 0.35 && h <= 0.08 && wheelCurbCooldown[i] <= 0;
+        // Uses local surface offset so 5-inch granite curbs feel identical on hills and flat streets!
+        const isTrueCurbStepUp = prevWheelOff[i] <= 0.08 && off >= 0.35 && wheelCurbCooldown[i] <= 0;
+        const isTrueCurbStepDown = prevWheelOff[i] >= 0.35 && off <= 0.08 && wheelCurbCooldown[i] <= 0;
 
         if (isTrueCurbStepUp) {
           const cb = collision.probeCurb ? collision.probeCurb(wx, wy, 2.2) : null;
@@ -599,7 +608,8 @@ export function createWheeledPhysics(spec, spawn) {
               state.y += cb.ny * 0.14;
               state.vx -= 1.02 * vn * cb.nx;
               state.vy -= 1.02 * vn * cb.ny;
-              curH[i] = prevWheelH[i];
+              curOff[i] = prevWheelOff[i];
+              curH[i] = h - off + curOff[i];
               curbDeflected = true;
               continue;
             }
@@ -630,17 +640,22 @@ export function createWheeledPhysics(spec, spawn) {
         if (dropThud > peakImpact) peakImpact = dropThud;
       }
 
-      prevWheelH = curH;
+      prevWheelOff = curOff;
       const targetAlt = (curH[0] + curH[1] + curH[2] + curH[3]) * 0.25;
-      const followRate = targetAlt > state.alt ? 18 : 13;
-      state.alt += (targetAlt - state.alt) * Math.min(1, dt * followRate);
+      if (!wheelsSeeded) {
+        state.alt = targetAlt;
+        wheelsSeeded = true;
+      } else {
+        const followRate = targetAlt > state.alt ? 22 : 16;
+        state.alt += (targetAlt - state.alt) * Math.min(1, dt * followRate);
+      }
 
       const hFront = (curH[0] + curH[1]) * 0.5;
       const hRear = (curH[2] + curH[3]) * 0.5;
       const hLeft = (curH[0] + curH[2]) * 0.5;
       const hRight = (curH[1] + curH[3]) * 0.5;
-      terrainPitch = clamp(-(hFront - hRear) / Math.max(4, spec.wheelbase), -0.09, 0.09);
-      terrainRoll = clamp((hRight - hLeft) / Math.max(3, spec.track), -0.11, 0.11);
+      terrainPitch = clamp(-(hFront - hRear) / Math.max(4, spec.wheelbase), -0.18, 0.18);
+      terrainRoll = clamp((hRight - hLeft) / Math.max(3, spec.track), -0.16, 0.16);
     }
 
     state.impactSpeed = peakImpact;
@@ -663,7 +678,7 @@ export function createDronePhysics(spec, spawn) {
     flightMode: "stabilized",
     x: spawn.x,
     y: spawn.y,
-    alt: 14,
+    alt: (spawn.alt ?? 0) + 14,
     vx: 0,
     vy: 0,
     vz: 0,
@@ -688,7 +703,7 @@ export function createDronePhysics(spec, spawn) {
   function resetTo(pose, hoverAlt = 18) {
     state.x = pose.x;
     state.y = pose.y;
-    state.alt = hoverAlt;
+    state.alt = (pose.alt ?? 0) + hoverAlt;
     state.vx = 0;
     state.vy = 0;
     state.vz = 0;

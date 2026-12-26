@@ -11,6 +11,11 @@ import { createCityCollision } from "../src/collision.js";
 import { applyDeadzone } from "../src/input.js";
 import { createNavigator } from "../open-cambridge/viewer/navigation.mjs";
 import { places, streetEntry } from "../open-cambridge/viewer/places.mjs";
+import { createTerrain } from "../open-cambridge/viewer/terrain.js";
+import { districtSites } from "../open-cambridge/viewer/districts.mjs";
+import { onAvenue } from "../open-cambridge/viewer/avenue.mjs";
+import { nearMemorial } from "../open-cambridge/viewer/memorial-layer.mjs";
+import { nearHarvard } from "../open-cambridge/viewer/harvard-square-data.mjs";
 import { estimateCambridgeTraffic } from "../src/traffic/demand.js";
 import { createTrafficManager } from "../src/traffic/manager.js";
 import {
@@ -645,4 +650,52 @@ test("ABS braking stops smoothly without skidding, particles stamp skids/sparks 
   enrichRoadMaterials(mockSurfaces, "day");
   enrichRoadMaterials(mockSurfaces, "rain");
   assert.ok(mockSurfaces.mats.pave.mat.envMapIntensity > 1.5, "Rain should boost wet asphalt sky reflections");
+});
+
+test("updated Open Cambridge 1:1 USGS terrain, district architecture, Mass Ave, Harvard Sq & Memorial Drive integrate cleanly", () => {
+  const terrainJson = JSON.parse(fs.readFileSync("open-cambridge/data/terrain.json", "utf8"));
+  const sites = JSON.parse(zlib.gunzipSync(fs.readFileSync("open-cambridge/walk/sites.dat")).toString("utf8"));
+  const streets = JSON.parse(zlib.gunzipSync(fs.readFileSync("open-cambridge/walk/streets.json.gz")).toString("utf8"));
+
+  const terrain = createTerrain(terrainJson, sites.water);
+  assert.equal(terrain.enabled, true);
+
+  // Real Cambridge elevation: Charles River / MIT low (~6-20 ft), Observatory / Avon Hill higher (~50-80 ft)
+  const mitElev = terrain.elevationAt(5520, -7260);
+  const hillElev = terrain.elevationAt(-4500, 1200);
+  assert.ok(Number.isFinite(mitElev) && Number.isFinite(hillElev), "Terrain elevation must be finite");
+  assert.ok(hillElev > mitElev + 15, `West Cambridge hills (${hillElev.toFixed(1)} ft) should sit above MIT/river (${mitElev.toFixed(1)} ft)`);
+
+  // Collision + 4-wheel physics + drone landings should stay cleanly elevated on hills
+  const col = createCityCollision(sites.B, null, { streets, terrain });
+  const roadH = col.getGroundHeight(2188, -4507);
+  assert.ok(roadH > 5, `Central Square road should sit on real NAVD88 elevation (got ${roadH.toFixed(1)} ft)`);
+  const car = createWheeledPhysics(getVehicleSpec("sedan"), { x: 2188, y: -4507, alt: roadH, yaw: 0 });
+  for (let i = 0; i < 30; i++) {
+    car.step(1 / 60, { throttle: 0.5, brake: 0, steer: 0, handbrake: false }, col, 1.0);
+  }
+  assert.ok(Math.abs(car.state.alt - col.getGroundHeight(car.state.x, car.state.y)) < 1.0, "Car should ride cleanly on 1:1 hills");
+
+  // Verify upstream Open Cambridge district, Mass Ave, Harvard Square & Memorial Drive corridor detectors
+  for (const b of sites.B) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const poly of b[3]) {
+      const r = poly[0];
+      for (let i = 0; i < r.length; i += 2) {
+        x0 = Math.min(x0, r[i] * 0.1);
+        y0 = Math.min(y0, r[i + 1] * 0.1);
+        x1 = Math.max(x1, r[i] * 0.1);
+        y1 = Math.max(y1, r[i + 1] * 0.1);
+      }
+    }
+    b.box = [x0, y0, x1, y1];
+  }
+  const nearHarvardBldgs = sites.B.filter(
+    (b) => Math.abs((b.box[0] + b.box[2]) * 0.5 + 1873) < 820 && Math.abs((b.box[1] + b.box[3]) * 0.5 + 1612) < 820,
+  );
+  const harvardDistrict = districtSites(nearHarvardBldgs, -1873, -1612, false, () => true);
+  assert.ok(harvardDistrict.size > 5, `Harvard Sq should activate illustrated district buildings (got ${harvardDistrict.size})`);
+  assert.equal(onAvenue(streets, 2188, -4507), true, "Central Square should activate Mass Ave illustrated corridor");
+  assert.equal(nearHarvard(-1873, -1612), true, "Harvard Square should activate Harvard Sq plaza layer");
+  assert.equal(nearMemorial(5520, -7260), true, "MIT Great Dome should activate Memorial Drive waterfront layer");
 });

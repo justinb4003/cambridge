@@ -49,10 +49,16 @@ copyDir(
 
 // Only the static Open Cambridge runtime files actually fetched by the browser
 for (const f of [
+  "data/terrain.json",
   "walk/sites.dat",
   "walk/streets.json.gz",
   "walk/porches.json.gz",
   "walk/ancillaries.json.gz",
+  "walk/sidewalks.json.gz",
+  "walk/neighborhood-paint.json.gz",
+  "walk/tree-inventory.json.gz",
+  "walk/sky-stars.json.gz",
+  "walk/memorial-buildings.json",
   "tour/traffic/evsedan24.glb",
   "tour/traffic/fastback24.glb",
   "tour/traffic/suv90.glb",

@@ -513,7 +513,7 @@ export function createRoadRouter(paths, roadPolys = null) {
 
 // 3D On-Screen Glowing Right-Lane Road Ribbon + Destination Beacon
 // Supports zero-rebuild smooth forward trimming (`setTrimDistance`) so the line NEVER draws behind the car!
-export function createRouteVisuals(scene) {
+export function createRouteVisuals(scene, getElevation = null) {
   const group = new T.Group();
   group.name = "GPSRouteVisuals";
   scene.add(group);
@@ -597,6 +597,7 @@ export function createRouteVisuals(scene) {
     for (let i = 0; i < pts.length; i++) {
       const [x, y] = pts[i];
       const d = routeCumDist ? routeCumDist[i] : i * 14;
+      const baseH = getElevation ? getElevation(x, y) : 0;
 
       const prev = pts[Math.max(0, i - 1)];
       const next = pts[Math.min(pts.length - 1, i + 1)];
@@ -606,8 +607,8 @@ export function createRouteVisuals(scene) {
       const rx = ty / tLen;
       const ry = -tx / tLen;
 
-      positions.push(x - rx * halfW, elev, -(y - ry * halfW));
-      positions.push(x + rx * halfW, elev, -(y + ry * halfW));
+      positions.push(x - rx * halfW, baseH + elev, -(y - ry * halfW));
+      positions.push(x + rx * halfW, baseH + elev, -(y + ry * halfW));
       const vCoord = d / 24;
       uvs.push(0, vCoord, 1, vCoord);
 
@@ -626,8 +627,9 @@ export function createRouteVisuals(scene) {
     ribbonMesh.renderOrder = 4;
     group.add(ribbonMesh);
 
+    const tgtBase = getElevation ? getElevation(target.x, target.y) : 0;
     beaconGroup.visible = true;
-    beaconGroup.position.set(target.x, isDrone ? Math.max(0, (target.alt || 0) - 4) : 0, -target.y);
+    beaconGroup.position.set(target.x, tgtBase + (isDrone ? Math.max(0, (target.alt || 0) - 4) : 0), -target.y);
   }
 
   // Smoothly hides all ribbon segments behind `trimDistFt` (zero geometry rebuild, zero tail behind car!)

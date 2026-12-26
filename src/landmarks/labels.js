@@ -57,7 +57,7 @@ export function getLandmarkById(id) {
   return CAMBRIDGE_LANDMARKS.find((l) => l.id === id) || null;
 }
 
-export function createLandmarkLabels(container, onSelectLandmark = null) {
+export function createLandmarkLabels(container, onSelectLandmark = null, getElevation = null) {
   let enabled = true;
   const proj = new T.Vector3();
   const entries = [];
@@ -111,7 +111,8 @@ export function createLandmarkLabels(container, onSelectLandmark = null) {
         continue;
       }
 
-      proj.set(lm.x, lm.h, -lm.y);
+      const groundH = getElevation ? getElevation(lm.x, lm.y) : 0;
+      proj.set(lm.x, groundH + lm.h, -lm.y);
       proj.project(camera);
       // Behind camera or outside viewport
       if (proj.z < -1 || proj.z > 1 || proj.x < -0.96 || proj.x > 0.96 || proj.y < -0.82 || proj.y > 0.88) {

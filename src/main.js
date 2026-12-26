@@ -222,16 +222,17 @@ function switchVehicle(nextIdx, keepPosition = true) {
 
   let pose;
   if (keepPosition && prevState && world) {
+    const groundAlt = world.collision.getGroundHeight(prevState.x, prevState.y);
     if (spec.category === "wheeled") {
       // Snap wheeled vehicle safely to nearest street if switching from airborne drone or roof
       const insideBuilding = world.collision.inside(prevState.x, prevState.y, 0);
-      if (insideBuilding || prevState.alt > 22) {
+      if (insideBuilding || prevState.alt - groundAlt > 22) {
         pose = world.snapToNearestStreet(prevState.x, prevState.y, prevState.yaw);
       } else {
-        pose = { x: prevState.x, y: prevState.y, yaw: prevState.yaw };
+        pose = { x: prevState.x, y: prevState.y, yaw: prevState.yaw, alt: groundAlt };
       }
     } else {
-      pose = { x: prevState.x, y: prevState.y, yaw: prevState.yaw };
+      pose = { x: prevState.x, y: prevState.y, yaw: prevState.yaw, alt: groundAlt };
     }
   } else {
     pose = world.getSpawnTransform(SPAWN_SPOTS[spawnIndex].id);
@@ -239,7 +240,7 @@ function switchVehicle(nextIdx, keepPosition = true) {
 
   if (spec.category === "drone") {
     activePhysics = createDronePhysics(spec, pose);
-    if (prevState && prevState.alt > 14) {
+    if (prevState && prevState.alt > (pose.alt || 0) + 14) {
       activePhysics.state.alt = prevState.alt;
     }
   } else {
@@ -321,14 +322,21 @@ async function teleportToCoords(x, y, snapRoad = false) {
   const curYaw = activePhysics.state.yaw || 0;
   const pose = snapRoad
     ? world.snapToNearestStreet(x, y, curYaw)
-    : { x, y, yaw: curYaw, streetName: world.getStreetName(x, y) };
+    : {
+        x,
+        y,
+        yaw: curYaw,
+        alt: world.collision.getGroundHeight(x, y),
+        streetName: world.getStreetName(x, y),
+      };
   await world.streamAt(pose.x, pose.y, true);
   activePhysics.resetTo(pose);
   if (activeSpec.category === "wheeled" && world.collision?.getGroundHeight) {
     activePhysics.state.alt = world.collision.getGroundHeight(pose.x, pose.y);
   } else if (activeSpec.category === "drone") {
+    const elev = world.collision?.getTerrainElevation?.(pose.x, pose.y) ?? 0;
     const p = world.collision?.probe?.(pose.x, pose.y, 1, 0);
-    activePhysics.state.alt = Math.max(16, (p?.inside ? p.roofH : 0) + 12);
+    activePhysics.state.alt = elev + Math.max(16, (p?.inside ? p.roofH : 0) + 12);
   }
   const info = world.getStreetInfo(pose.x, pose.y);
   currentStreet = info.name;
@@ -482,9 +490,9 @@ async function boot() {
     traffic.setDateTime(defaultDate);
     const initDemand = traffic.getDemand();
 
-    // Initialize Cambridge road-graph GPS router (with real paved road polygons for right-lane placement!)
+    // Initialize Cambridge road-graph GPS router (with real paved road polygons & 1:1 terrain heights!)
     const router = createRoadRouter(world.streets.paths, world.streets.roads);
-    const routeVisuals = createRouteVisuals(scene);
+    const routeVisuals = createRouteVisuals(scene, world.getElevationAt);
     missions = createMissionManager(router, routeVisuals, {
       onCheckpoint: (nextStop, idx, total) => {
         audio.playChime(false);
@@ -503,19 +511,23 @@ async function boot() {
         }
       },
     });
-    landmarkLabels = createLandmarkLabels(document.getElementById("landmarkLayer"), (lm) => {
-      audio.unlock();
-      if (!activePhysics) return;
-      missions.setCustomWaypoint(
-        lm,
-        activePhysics.state.x,
-        activePhysics.state.y,
-        activeSpec.category === "drone",
-        activePhysics.state.yaw,
-      );
-      hud.renderMissionList(missions.missions, null, missions.getCompleted());
-      hud.showToast(`GPS Route set to ${lm.name}`, 2200);
-    });
+    landmarkLabels = createLandmarkLabels(
+      document.getElementById("landmarkLayer"),
+      (lm) => {
+        audio.unlock();
+        if (!activePhysics) return;
+        missions.setCustomWaypoint(
+          lm,
+          activePhysics.state.x,
+          activePhysics.state.y,
+          activeSpec.category === "drone",
+          activePhysics.state.yaw,
+        );
+        hud.renderMissionList(missions.missions, null, missions.getCompleted());
+        hud.showToast(`GPS Route set to ${lm.name}`, 2200);
+      },
+      world.getElevationAt,
+    );
     hud.syncLabels(landmarkLabels.isEnabled());
     hud.renderMissionList(missions.missions, null, missions.getCompleted());
 

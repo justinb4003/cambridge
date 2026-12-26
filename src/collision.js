@@ -261,10 +261,18 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
   const curbsAround = (x, y) =>
     curbGrid.get(Math.floor(x / cellSize) + "," + Math.floor(y / cellSize)) ?? [];
 
-  // Exact surface elevation in feet matching `open-cambridge/viewer/ground.js`:
+  let terrain = extra?.terrain || null;
+  function setTerrain(t) {
+    terrain = t || null;
+  }
+  function getTerrainElevation(x, y) {
+    return terrain && terrain.enabled ? terrain.elevationAt(x, y) : 0;
+  }
+
+  // Exact local surface offset in feet matching `open-cambridge/viewer/ground.js`:
   // Road = 0.00, Lawn/Verge = 0.31, Drive = 0.33, Parking = 0.34, Footpath = 0.365, Sidewalk = 0.39, Island = 0.40
   // Non-road ground defaults smoothly to 0.31 ft so driving across grass/parcel seams never triggers fake curb bumps!
-  function getGroundHeight(x, y) {
+  function getSurfaceOffset(x, y) {
     if (!surfGrid.size && !roadGrid.size) return 0;
     const key = Math.floor(x / cellSize) + "," + Math.floor(y / cellSize);
     const x10 = x * 10;
@@ -295,6 +303,10 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
     if (maxH > 0) return maxH;
     // Any non-road open yard/park space stays smoothly at lawn height (0.31 ft) when roads are indexed
     return roadGrid.size ? 0.31 : 0;
+  }
+
+  function getGroundHeight(x, y) {
+    return getTerrainElevation(x, y) + getSurfaceOffset(x, y);
   }
 
   function probeWater(x, y, margin) {
@@ -731,21 +743,25 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
     let onRoof = false;
     let impactSpeed = 0;
 
-    if (nAlt <= radius) {
+    const groundBase = getGroundHeight(nx, ny);
+    const elev = getTerrainElevation(nx, ny);
+    const minAlt = groundBase + radius;
+    if (nAlt <= minAlt) {
       if (nvz < -4) {
         impactSpeed = Math.max(impactSpeed, -nvz);
         hit = true;
       }
-      nAlt = radius;
+      nAlt = minAlt;
       if (nvz < 0) nvz = Math.abs(nvz) > 10 ? -nvz * 0.25 : 0;
       onGround = true;
     }
 
-    // Buildings & Rooftops
+    // Buildings & Rooftops (elevated cleanly onto measured Cambridge terrain!)
     const pRoof = probeBuilding(nx, ny, radius + 1.5, 0);
     if (pRoof.inside && pRoof.roofH > 0) {
-      const roofSurface = pRoof.roofH + radius;
-      if (prevAlt >= pRoof.roofH + radius * 0.25 && nAlt <= roofSurface) {
+      const roofWorldH = elev + pRoof.roofH;
+      const roofSurface = roofWorldH + radius;
+      if (prevAlt >= roofWorldH + radius * 0.25 && nAlt <= roofSurface) {
         if (nvz < -4) {
           impactSpeed = Math.max(impactSpeed, -nvz);
           hit = true;
@@ -754,7 +770,7 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
         if (nvz < 0) nvz = Math.abs(nvz) > 12 ? -nvz * 0.25 : 0;
         onRoof = true;
         onGround = true;
-      } else if (nAlt < pRoof.roofH + radius * 0.25) {
+      } else if (nAlt < roofWorldH + radius * 0.25) {
         const d = Math.max(0.01, pRoof.dist);
         const dirX = (pRoof.px - nx) / d;
         const dirY = (pRoof.py - ny) / d;
@@ -769,7 +785,7 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
         hit = true;
       }
     } else if (pRoof.dist < radius && pRoof.hitBuilding) {
-      const h = heights.get(pRoof.hitBuilding) || 0;
+      const h = elev + (heights.get(pRoof.hitBuilding) || 0);
       if (nAlt < h + radius * 0.35) {
         const d = Math.max(0.001, pRoof.dist);
         const dirX = (nx - pRoof.px) / d;
@@ -786,12 +802,14 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
       }
     }
 
+    const agl = nAlt - elev;
+
     // Low-altitude fences & walls
-    if (nAlt < 6.0) {
+    if (agl < 6.0) {
       const segs = segsAround(nx, ny);
       for (let si = 0; si < segs.length; si++) {
         const s = segs[si];
-        if (nAlt > s.height + radius * 0.5) continue;
+        if (agl > s.height + radius * 0.5) continue;
         const pad = radius + s.radius;
         if (nx < s.minX - pad || nx > s.maxX + pad || ny < s.minY - pad || ny > s.maxY + pad) continue;
         const ux = s.bx - s.ax;
@@ -825,7 +843,7 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
       const dy = ny - tr.y;
       if (Math.abs(dx) > tr.canopyR + radius || Math.abs(dy) > tr.canopyR + radius) continue;
       const dist = Math.hypot(dx, dy);
-      if (nAlt < tr.canopyBaseH && dist < tr.trunkR + radius) {
+      if (agl < tr.canopyBaseH && dist < tr.trunkR + radius) {
         const d = Math.max(0.001, dist);
         nx += (dx / d) * (tr.trunkR + radius - dist);
         ny += (dy / d) * (tr.trunkR + radius - dist);
@@ -836,7 +854,7 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
           nvy -= 1.3 * vn * (dy / d);
         }
         hit = true;
-      } else if (nAlt >= tr.canopyBaseH && nAlt <= tr.canopyTopH && dist < tr.canopyR) {
+      } else if (agl >= tr.canopyBaseH && agl <= tr.canopyTopH && dist < tr.canopyR) {
         // Dense foliage slows & gently deflects the drone
         nvx *= 0.92;
         nvy *= 0.92;
@@ -845,11 +863,11 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
     }
 
     // Streetlamp poles & tall street furniture (drone collides with light poles up to 23.5 ft!)
-    if (nAlt < 25.0) {
+    if (agl < 25.0) {
       const posts = postsAround(nx, ny);
       for (let qi = 0; qi < posts.length; qi++) {
         const po = posts[qi];
-        if (nAlt > po.height + radius * 0.5) continue;
+        if (agl > po.height + radius * 0.5) continue;
         const minDist = radius + po.radius;
         const dx = nx - po.x;
         const dy = ny - po.y;
@@ -878,31 +896,36 @@ export function createCityCollision(footprints, perimeters = null, extra = null,
     const dy = cy - ty;
     const dAlt = cAlt - tAlt;
     const dist = Math.hypot(dx, dy, dAlt);
-    if (dist < 1) return { x: cx, y: cy, alt: cAlt };
+    if (dist < 1) return { x: cx, y: cy, alt: Math.max(getGroundHeight(cx, cy) + 2.0, cAlt) };
     const steps = Math.min(28, Math.max(6, Math.ceil(dist / 3.5)));
     for (let i = 1; i <= steps; i++) {
       const frac = i / steps;
       const sx = tx + dx * frac;
       const sy = ty + dy * frac;
       const sAlt = tAlt + dAlt * frac;
-      const p = probeBuilding(sx, sy, margin, sAlt - 0.5);
+      const p = probeBuilding(sx, sy, margin, sAlt - getTerrainElevation(sx, sy) - 0.5);
       if (p.inside || p.dist < margin * 0.6) {
         const safe = Math.max(0.18, (i - 1) / steps);
+        const rx = tx + dx * safe;
+        const ry = ty + dy * safe;
         return {
-          x: tx + dx * safe,
-          y: ty + dy * safe,
-          alt: Math.max(2.5, tAlt + dAlt * safe),
+          x: rx,
+          y: ry,
+          alt: Math.max(getGroundHeight(rx, ry) + 2.5, tAlt + dAlt * safe),
         };
       }
     }
-    return { x: cx, y: cy, alt: Math.max(2.0, cAlt) };
+    return { x: cx, y: cy, alt: Math.max(getGroundHeight(cx, cy) + 2.0, cAlt) };
   }
 
   return {
+    setTerrain,
     setActiveTrees,
     resolveVehicle,
     resolveDrone,
     clipCamera,
+    getTerrainElevation,
+    getSurfaceOffset,
     getGroundHeight,
     probeCurb,
     probe: probeBuilding,

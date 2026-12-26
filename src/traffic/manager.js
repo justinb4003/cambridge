@@ -327,7 +327,7 @@ export function createTrafficManager(scene, world, isMobile = false) {
       wheels: built.wheels,
       halos: built.halos,
     };
-    agent.mesh.position.set(wx, 0, -wy);
+    agent.mesh.position.set(wx, groundY(wx, wy), -wy);
     agent.mesh.rotation.y = -heading;
     root.add(agent.mesh);
     vehicles.push(agent);
@@ -366,6 +366,7 @@ export function createTrafficManager(scene, world, isMobile = false) {
       actor,
     };
     poseActor(actor, wx, wy, heading, agent.phase);
+    actor.position.y = groundY(wx, wy);
     bikes.push(agent);
     return true;
   }
@@ -714,7 +715,7 @@ export function createTrafficManager(scene, world, isMobile = false) {
         v.heading += hDiff * Math.min(1, dt * 8);
         v.x = s.x + Math.cos(v.heading) * v.laneOffset;
         v.y = s.y - Math.sin(v.heading) * v.laneOffset;
-        v.mesh.position.set(v.x, 0, -v.y);
+        v.mesh.position.set(v.x, groundY(v.x, v.y), -v.y);
         v.mesh.rotation.y = -v.heading;
         for (const w of v.wheels) w.rotation.x -= (v.speed * dt) / 1.3;
       }
@@ -732,6 +733,7 @@ export function createTrafficManager(scene, world, isMobile = false) {
       b.y = s.y - Math.sin(b.heading) * b.laneOffset;
       b.phase += (b.speed * dt) / 16;
       poseActor(b.actor, b.x, b.y, b.heading, b.phase);
+      b.actor.position.y = groundY(b.x, b.y);
     }
 
     // Update Animated Pedestrians (strictly on real GIS sidewalks & clean crosswalks!)

@@ -192,6 +192,16 @@ function derivePBRMaps(sourceTex, isFacade = false) {
 
 function toPBRMaterial(mat, isNight) {
   if (!mat || !mat.isMeshLambertMaterial) return mat;
+  // Preserve Open Cambridge's bespoke GLSL shaders (District masonry, Mass Ave storefronts,
+  // illustrated 3D parallax room interiors, sky-reflecting glass & Memorial waterfront!)
+  if (
+    mat.customProgramCacheKey !== T.Material.prototype.customProgramCacheKey ||
+    mat.onBeforeCompile !== T.Material.prototype.onBeforeCompile ||
+    mat.defines?.DISTRICT_WALL ||
+    mat.userData?.reflective
+  ) {
+    return mat;
+  }
   if (pbrCache.has(mat)) {
     const cached = pbrCache.get(mat);
     if (cached.userData.isFacadeNight) {
@@ -343,6 +353,14 @@ export function enrichRoadMaterials(surfaces, lightId) {
     } else {
       oldGrass.color.setHex(0xb8c4a6);
     }
+  }
+
+  // Also sync wet/dry env reflection intensity on cloned neighborhood paving materials if active
+  if (surfaces?.neighborhood?.pave?.mat) {
+    const nm = surfaces.neighborhood.pave.mat;
+    nm.metalness = isRain ? 0.16 : isDusk ? 0.08 : 0.02;
+    nm.envMapIntensity = isRain ? 1.9 : isWet ? 1.4 : isDusk ? 1.2 : 0.8;
+    nm.needsUpdate = true;
   }
 }
 
