@@ -13,10 +13,57 @@ import { createHUD } from "./hud.js";
 import { createPostFX } from "./postfx.js";
 import { createParticleSystem } from "./particles.js";
 import { createTrafficManager } from "./traffic/manager.js";
+import { createRoadRouter, createRouteVisuals } from "./missions/router.js";
+import { createLandmarkLabels } from "./landmarks/labels.js";
+import { createMissionManager } from "./missions/missions.js";
 
 const canvas = document.getElementById("gameCanvas");
-const loadingOverlay = document.getElementById("loadingOverlay");
+const titleScreen = document.getElementById("titleScreen");
+const titleLoadWrap = document.getElementById("titleLoadWrap");
+const titleMenuBtns = document.getElementById("titleMenuBtns");
 const loadingMsg = document.getElementById("loadingMsg");
+let titleActive = true;
+let worldReady = false;
+
+function dismissTitleScreen(mode = "drive") {
+  if (!worldReady) return;
+  audio.unlock();
+  titleActive = false;
+  if (titleScreen) {
+    titleScreen.classList.add("leaving");
+    setTimeout(() => {
+      titleScreen.hidden = true;
+      titleScreen.classList.remove("leaving");
+    }, 440);
+  }
+  if (mode === "drone") {
+    switchVehicle(0, true);
+    hud.showToast("FPV Quadcopter ready! Space to ascend, F for Acro FPV", 2800);
+  } else if (mode === "missions") {
+    switchVehicle(1, true);
+    hud.toggleMissionsPanel(true);
+  } else {
+    hud.showToast("Welcome to Cambridge Driving School! Press C for 1st-Person Dash", 2800);
+  }
+}
+
+function showTitleScreen() {
+  if (!titleScreen) return;
+  titleActive = true;
+  titleScreen.hidden = false;
+  titleScreen.classList.remove("leaving");
+}
+
+document.getElementById("btnStartDrive")?.addEventListener("click", () => dismissTitleScreen("drive"));
+document.getElementById("btnStartMissions")?.addEventListener("click", () => dismissTitleScreen("missions"));
+document.getElementById("btnStartDrone")?.addEventListener("click", () => dismissTitleScreen("drone"));
+document.getElementById("btnTitle")?.addEventListener("click", () => showTitleScreen());
+window.addEventListener("keydown", (e) => {
+  if (titleActive && worldReady && (e.code === "Enter" || e.code === "Space")) {
+    e.preventDefault();
+    dismissTitleScreen("drive");
+  }
+});
 
 const scene = new T.Scene();
 const camera = new T.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.3, 2800);
@@ -51,12 +98,15 @@ const audio = createAudioEngine();
 
 let world = null;
 let traffic = null;
+let missions = null;
+let landmarkLabels = null;
 let vehicleIndex = 0; // Start in FPV Quadcopter (index 0) or Sedan? Let's start in Sports Sedan (index 1) on Central Square so the street view pops immediately, or Quadcopter!
 let spawnIndex = 0;
 let activeSpec = null;
 let activeVisual = null;
 let activePhysics = null;
 let currentStreet = "Central Square";
+let currentSpeedLimit = 20;
 let lastStreetQuery = 0;
 let lastFrameTime = performance.now();
 
@@ -122,6 +172,33 @@ const hud = createHUD({
     }
     hud.syncTraffic(traffic.isEnabled(), traffic.getDateTime(), demand, traffic.getCounts());
     hud.showToast(`${demand.trafficLevel} traffic · ${demand.periodLabel} (${demand.zone.label})`, 2400);
+  },
+  onToggleLabels: () => {
+    if (!landmarkLabels) return;
+    const on = landmarkLabels.toggle();
+    hud.syncLabels(on);
+    hud.showToast(on ? "3D Landmark Labels ON (click any label for GPS route)" : "3D Landmark Labels OFF", 1800);
+  },
+  onStartMission: async (missionId) => {
+    if (!missions || !world) return;
+    audio.unlock();
+    const def = missions.missions.find((m) => m.id === missionId);
+    if (!def) return;
+    const vIdx = VEHICLES.findIndex((v) => v.id === def.vehicleId);
+    if (def.startSpot) await teleportToSpot(def.startSpot);
+    if (vIdx >= 0 && vIdx !== vehicleIndex) switchVehicle(vIdx, true);
+    const st = activePhysics.state;
+    const started = missions.startMission(missionId, st.x, st.y, activeSpec.category === "drone", st.yaw);
+    if (started) {
+      hud.renderMissionList(missions.missions, started.id, missions.getCompleted());
+      hud.showToast(`Mission Started: ${started.title}`, 2800);
+    }
+  },
+  onCancelMission: () => {
+    if (!missions) return;
+    missions.cancel();
+    hud.renderMissionList(missions.missions, null, missions.getCompleted());
+    hud.showToast("GPS route cleared", 1600);
   },
 });
 
@@ -253,6 +330,12 @@ function animate(now) {
   if (!world || !activePhysics) return;
 
   const frameInput = input.poll(activeSpec.category);
+  if (titleActive) {
+    // Render live Cambridge world gently behind the cel-shaded title screen while paused
+    world.updateSky(activePhysics.state.x, activePhysics.state.y);
+    postfx.render(dt);
+    return;
+  }
   if (frameInput.anyUserGesture) audio.unlock();
 
   // Handle discrete input events
@@ -275,6 +358,12 @@ function animate(now) {
   }
   if (frameInput.toggleMute) hud.syncMute(audio.toggleMute());
   if (frameInput.toggleHelp) hud.toggleHelp();
+  if (frameInput.toggleLabels && landmarkLabels) {
+    const on = landmarkLabels.toggle();
+    hud.syncLabels(on);
+    hud.showToast(on ? "3D Landmark Labels ON" : "3D Landmark Labels OFF", 1500);
+  }
+  if (frameInput.toggleMissions) hud.toggleMissionsPanel();
 
   // Step physics & visuals
   const controlSlice = activeSpec.category === "drone" ? frameInput.drone : frameInput.drive;
@@ -284,6 +373,10 @@ function animate(now) {
 
   const st = activePhysics.state;
   st.isDark = world.isDark();
+  st.isRaining = world.getLighting() === "rain";
+  st.streetName = currentStreet;
+  st.speedLimitMph = currentSpeedLimit;
+  st.simDate = traffic ? traffic.getDateTime() : new Date();
   activeVisual.updateVisuals(dt, st);
 
   const peakHit = Math.max(st.impactSpeed || 0, trafficImpact);
@@ -294,6 +387,9 @@ function animate(now) {
 
   // Update date/time-driven AI traffic, cyclists & sidewalk pedestrians
   const trafficDemand = traffic ? traffic.update(dt, now, activeSpec, st, world.getLighting()) : null;
+
+  // Update active Cambridge university mission / GPS route & 3D glowing ribbon
+  const missionStatus = missions ? missions.update(dt, now, activeSpec, st, peakHit) : null;
 
   // Stream Cambridge city blocks & keep sky/shadows centered on player
   world.updateSky(st.x, st.y);
@@ -312,10 +408,17 @@ function animate(now) {
   );
   postfx.render(dt);
 
-  // Update street name & traffic stats periodically
+  // Project toggleable 3D floating Cambridge landmark labels onto screen space
+  if (landmarkLabels) {
+    landmarkLabels.update(camera, st.x, st.y, missionStatus?.target?.landmarkId || null);
+  }
+
+  // Update street name, Cambridge speed limit & traffic stats periodically
   if (now - lastStreetQuery > 450) {
     lastStreetQuery = now;
-    currentStreet = world.getStreetName(st.x, st.y);
+    const info = world.getStreetInfo(st.x, st.y);
+    currentStreet = info.name;
+    currentSpeedLimit = info.speedLimitMph;
     if (traffic) {
       hud.syncTraffic(traffic.isEnabled(), traffic.getDateTime(), trafficDemand, traffic.getCounts());
     }
@@ -328,6 +431,7 @@ function animate(now) {
     currentStreet,
     frameInput.gamepadName,
     world.getMapData(),
+    missionStatus,
   );
 }
 
@@ -342,11 +446,49 @@ async function boot() {
     loadingMsg.textContent = "Building Central Square 3D city blocks…";
     await world.streamAt(startPose.x, startPose.y, true);
 
-    // Initialize live Cambridge traffic & pedestrians defaulting to "right now"
+    // Initialize live Cambridge traffic & pedestrians defaulting to today at 11:00 AM (bright daytime!)
     traffic = createTrafficManager(scene, world, isMobile);
-    const nowLocal = new Date();
-    traffic.setDateTime(nowLocal);
+    const defaultDate = new Date();
+    defaultDate.setHours(11, 0, 0, 0);
+    traffic.setDateTime(defaultDate);
     const initDemand = traffic.getDemand();
+
+    // Initialize Cambridge road-graph GPS router (with real paved road polygons for right-lane placement!)
+    const router = createRoadRouter(world.streets.paths, world.streets.roads);
+    const routeVisuals = createRouteVisuals(scene);
+    missions = createMissionManager(router, routeVisuals, {
+      onCheckpoint: (nextStop, idx, total) => {
+        audio.playChime(false);
+        hud.showToast(`Stop ${idx}/${total} reached! Next: ${nextStop.name}`, 2600);
+      },
+      onComplete: (res) => {
+        audio.playChime(true);
+        hud.renderMissionList(missions.missions, null, missions.getCompleted());
+        if (res.isWaypoint) {
+          hud.showToast(`Arrived at ${res.title.replace(/^GPS:\s*/, "")}!`, 2600);
+        } else {
+          hud.showToast(
+            `Mission Complete! ${res.title} · Honor Roll Grade ${res.grade} (${Math.round(res.elapsed)}s)`,
+            4200,
+          );
+        }
+      },
+    });
+    landmarkLabels = createLandmarkLabels(document.getElementById("landmarkLayer"), (lm) => {
+      audio.unlock();
+      if (!activePhysics) return;
+      missions.setCustomWaypoint(
+        lm,
+        activePhysics.state.x,
+        activePhysics.state.y,
+        activeSpec.category === "drone",
+        activePhysics.state.yaw,
+      );
+      hud.renderMissionList(missions.missions, null, missions.getCompleted());
+      hud.showToast(`GPS Route set to ${lm.name}`, 2200);
+    });
+    hud.syncLabels(landmarkLabels.isEnabled());
+    hud.renderMissionList(missions.missions, null, missions.getCompleted());
 
     // Start in Golden Hour (or let user sync sky when changing date/time)
     const startLight = initDemand?.suggestedLight || "golden";
@@ -358,9 +500,20 @@ async function boot() {
     hud.syncSpawn(startSpot.id);
     hud.syncMute(audio.isMuted());
 
-    // Start in Sports Sedan (press 1 or tap Drone anytime to launch the FPV Quadcopter!)
+    // Start in Sports Sedan (ready immediately once player clicks Start Driving on the title screen!)
     switchVehicle(1, false);
-    loadingOverlay.hidden = true;
+    cameraRig.update(
+      0.016,
+      activeSpec,
+      activePhysics.state,
+      activeVisual.root,
+      { dx: 0, dy: 0, wheel: 0, padX: 0, padY: 0, dragging: false },
+      false,
+      world.collision,
+    );
+    worldReady = true;
+    if (titleLoadWrap) titleLoadWrap.hidden = true;
+    if (titleMenuBtns) titleMenuBtns.hidden = false;
 
     // Expose debug handle for automated browser verification
     window.__cambridgeGame = {

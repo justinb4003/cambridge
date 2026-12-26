@@ -5,6 +5,7 @@ import * as T from "three";
 
 const MAX_PUFFS = 80;
 const MAX_SKIDS = 360;
+const MAX_SPARKS = 64;
 const RAIN_COUNT = 520;
 
 function createSoftSmokeTexture() {
@@ -126,6 +127,17 @@ export function createParticleSystem(scene) {
       } else if (dist >= 18) {
         prevTirePos.set(key, { x: wx, y: wy });
       }
+      // Emit metallic sparks on guardrail/building/pole/traffic scrapes & hard hits
+      if ((state.sparkIntensity || 0) > 0.08) {
+        emitSparks(
+          state.sparkX ?? state.x,
+          state.sparkY ?? state.y,
+          state.alt || 0,
+          state.vx || 0,
+          state.vy || 0,
+          state.sparkIntensity,
+        );
+      }
     } else {
       prevTirePos.set(key, { x: wx, y: wy });
     }
@@ -151,6 +163,52 @@ export function createParticleSystem(scene) {
   rainLines.frustumCulled = false;
   rainLines.visible = false;
   scene.add(rainLines);
+
+  // --- Ballistic Metallic Scrape & Impact Sparks (catches UnrealBloomPass glow!) ---
+  const sparkPos = new Float32Array(MAX_SPARKS * 6);
+  const sparks = Array.from({ length: MAX_SPARKS }, () => ({
+    alive: false,
+    age: 0,
+    life: 0.35,
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+  }));
+  const sparkGeo = new T.BufferGeometry();
+  sparkGeo.setAttribute("position", new T.BufferAttribute(sparkPos, 3));
+  const sparkMat = new T.LineBasicMaterial({
+    color: new T.Color(3.2, 1.9, 0.45),
+    transparent: true,
+    opacity: 0.92,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+  });
+  const sparkLines = new T.LineSegments(sparkGeo, sparkMat);
+  sparkLines.frustumCulled = false;
+  scene.add(sparkLines);
+  let sparkCursor = 0;
+
+  function emitSparks(wx, wy, alt, vxCar, vyCar, intensity) {
+    const count = Math.min(14, Math.max(3, Math.round(intensity * 12)));
+    for (let i = 0; i < count; i++) {
+      const s = sparks[sparkCursor];
+      sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
+      const a = Math.random() * Math.PI * 2;
+      const spd = 8 + Math.random() * 22 * (0.6 + intensity);
+      s.alive = true;
+      s.age = 0;
+      s.life = 0.22 + Math.random() * 0.26;
+      s.x = wx + (Math.random() - 0.5) * 0.5;
+      s.y = alt + 1.1 + Math.random() * 1.1;
+      s.z = -wy + (Math.random() - 0.5) * 0.5;
+      s.vx = vxCar * 0.35 + Math.cos(a) * spd;
+      s.vy = 4 + Math.random() * 12;
+      s.vz = -vyCar * 0.35 + Math.sin(a) * spd;
+    }
+  }
 
   let emitAccum = 0;
 
@@ -200,6 +258,17 @@ export function createParticleSystem(scene) {
           );
         }
       }
+      // Emit metallic sparks on guardrail/building/pole/traffic scrapes & hard hits
+      if ((state.sparkIntensity || 0) > 0.08) {
+        emitSparks(
+          state.sparkX ?? state.x,
+          state.sparkY ?? state.y,
+          state.alt || 0,
+          state.vx || 0,
+          state.vy || 0,
+          state.sparkIntensity,
+        );
+      }
     } else {
       prevTirePos.clear();
       // Subtle low-altitude rotor dust
@@ -245,6 +314,39 @@ export function createParticleSystem(scene) {
       p.sprite.scale.set(s, s, 1);
       p.mat.opacity = p.maxOpacity * env;
     }
+
+    // Update ballistic sparks
+    let anySpark = false;
+    for (let i = 0; i < MAX_SPARKS; i++) {
+      const s = sparks[i];
+      const j = i * 6;
+      if (!s.alive) {
+        sparkPos[j] = sparkPos[j + 1] = sparkPos[j + 2] = 0;
+        sparkPos[j + 3] = sparkPos[j + 4] = sparkPos[j + 5] = 0;
+        continue;
+      }
+      s.age += dt;
+      if (s.age >= s.life) {
+        s.alive = false;
+        sparkPos[j] = sparkPos[j + 1] = sparkPos[j + 2] = 0;
+        sparkPos[j + 3] = sparkPos[j + 4] = sparkPos[j + 5] = 0;
+        continue;
+      }
+      anySpark = true;
+      s.vy -= 36 * dt;
+      s.x += s.vx * dt;
+      s.y = Math.max(0.08, s.y + s.vy * dt);
+      s.z += s.vz * dt;
+      const tail = 0.045;
+      sparkPos[j] = s.x;
+      sparkPos[j + 1] = s.y;
+      sparkPos[j + 2] = s.z;
+      sparkPos[j + 3] = s.x - s.vx * tail;
+      sparkPos[j + 4] = s.y - s.vy * tail;
+      sparkPos[j + 5] = s.z - s.vz * tail;
+    }
+    sparkLines.visible = anySpark;
+    if (anySpark) sparkGeo.attributes.position.needsUpdate = true;
 
     // Rain streaks
     rainLines.visible = Boolean(isRain);

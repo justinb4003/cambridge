@@ -21,6 +21,7 @@ import {
   createFireBodySideMaterial,
   createCargoBoxMaterial,
 } from "./textures.js";
+import { createVehicleCockpit } from "./cockpit.js";
 
 const matCache = new Map();
 function cachedMat(key, factory) {
@@ -167,39 +168,6 @@ function addHeadlightsAndTail(body, width, frontZ, rearZ, headY, tailY, mountWas
   beam.target = beamTarget;
 
   return { headMat, tailMat, beam, halos, wash };
-}
-
-function addCockpitDash(body, x, y, z, width) {
-  const dashMat = cachedMat("dash", () =>
-    new T.MeshStandardMaterial({ color: 0x111827, roughness: 0.78, metalness: 0.15 }),
-  );
-  const wheelMat = cachedMat("steerWheel", () =>
-    new T.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.35 }),
-  );
-  const glowMat = cachedMat("gaugeGlow", () =>
-    new T.MeshBasicMaterial({ color: new T.Color(0.3, 1.4, 2.1) }),
-  );
-  const dashGroup = new T.Group();
-  dashGroup.userData.cockpit = true;
-
-  addRounded(dashGroup, width, 0.62, 1.45, 0, y - 0.88, z - 1.38, dashMat, {
-    castShadow: false,
-    radius: 0.14,
-  });
-  addBox(dashGroup, 1.35, 0.28, 0.14, x, y - 0.52, z - 1.56, glowMat, { castShadow: false });
-
-  const steer = new T.Group();
-  steer.position.set(x, y - 0.62, z - 0.94);
-  steer.rotation.x = -0.35;
-  const ring = new T.Mesh(new T.TorusGeometry(0.43, 0.055, 10, 24), wheelMat);
-  const bar = new T.Mesh(new T.BoxGeometry(0.76, 0.09, 0.08), wheelMat);
-  const hub = new T.Mesh(new T.CylinderGeometry(0.12, 0.12, 0.1, 12), wheelMat);
-  hub.rotation.x = Math.PI / 2;
-  steer.add(ring, bar, hub);
-  dashGroup.add(steer);
-
-  body.add(dashGroup);
-  return { dashGroup, steeringWheel: steer };
 }
 
 function addEmergencyLightbar(body, y, z, width, extraStrobes = []) {
@@ -404,6 +372,7 @@ function getGltfLoader() {
 function buildCC0GlbVehicle(spec) {
   const root = new T.Group();
   const body = new T.Group();
+  root.userData.body = body;
   root.add(body);
 
   const isSuv = spec.id === "suv";
@@ -431,14 +400,8 @@ function buildCC0GlbVehicle(spec) {
     halos.push(h);
   }
 
-  // Interior cockpit dashboard visible in 1st-person view
-  const cockpit = addCockpitDash(
-    body,
-    spec.fpvOffset[0],
-    spec.fpvOffset[1],
-    spec.fpvOffset[2],
-    spec.width - 1.1,
-  );
+  // Bespoke 3D interior cockpit dashboard visible in 1st-person view
+  const cockpit = createVehicleCockpit(spec, body);
   cockpit.dashGroup.visible = false;
 
   // Lightweight sculpted placeholder shown until the ~400 KB GLB finishes decoding (~60ms)
@@ -604,9 +567,7 @@ function buildCC0GlbVehicle(spec) {
       body.position.y = state.heave || 0;
       body.rotation.x = state.pitchLean;
       body.rotation.z = state.rollLean;
-      if (cockpit?.steeringWheel) {
-        cockpit.steeringWheel.rotation.z = -state.steerAngle * 2.2;
-      }
+      cockpit?.update(dt, state);
 
       const hlOn = state.headlightsOn;
       if (glbHeadMat) {
@@ -766,7 +727,8 @@ function buildSculptedCommercialVehicle(spec) {
     }
     mountWheels(-spec.wheelbase * 0.48, spec.wheelbase * 0.52, halfW - 0.42, 0.84);
     lights = addHeadlightsAndTail(body, W, -halfL, halfL, wr + 1.45, wr + 1.75);
-    cockpit = addCockpitDash(body, spec.fpvOffset[0], spec.fpvOffset[1], spec.fpvOffset[2], W - 0.8);
+    cockpit = createVehicleCockpit(spec, body);
+    cockpit.dashGroup.visible = false;
   } else if (spec.id === "truck") {
     const cabPaint = cachedMat("truckCabClear", () =>
       new T.MeshPhysicalMaterial({
@@ -833,7 +795,8 @@ function buildSculptedCommercialVehicle(spec) {
     addBox(body, 1.3, 0.52, 0.08, 0, wr + 0.8, halfL + 0.06, plateMat, { castShadow: false });
     mountWheels(-halfL + 4.1, halfL - 5.2, halfW - 0.55, 0.88, true, true);
     lights = addHeadlightsAndTail(body, W - 0.5, -halfL + 0.2, halfL, wr + 1.6, wr + 1.45);
-    cockpit = addCockpitDash(body, spec.fpvOffset[0], spec.fpvOffset[1], spec.fpvOffset[2], W - 1.1);
+    cockpit = createVehicleCockpit(spec, body);
+    cockpit.dashGroup.visible = false;
   } else if (spec.id === "ambulance") {
     const emsSide = createAmbulanceSideMaterial();
     const emsRed = cachedMat("emsRedClear", () =>
@@ -879,7 +842,8 @@ function buildSculptedCommercialVehicle(spec) {
     ]);
     mountWheels(-halfL + 4.3, halfL - 4.4, halfW - 0.52, 0.86, true, true);
     lights = addHeadlightsAndTail(body, W - 0.55, -halfL, halfL, wr + 1.5, wr + 1.9);
-    cockpit = addCockpitDash(body, spec.fpvOffset[0], spec.fpvOffset[1], spec.fpvOffset[2], W - 1.1);
+    cockpit = createVehicleCockpit(spec, body);
+    cockpit.dashGroup.visible = false;
   } else if (spec.id === "firetruck") {
     const pumpPanel = createFirePumpPanelMaterial();
     const bodySide = createFireBodySideMaterial();
@@ -961,7 +925,8 @@ function buildSculptedCommercialVehicle(spec) {
     ]);
     mountWheels(-halfL + 5.2, halfL - 6.8, halfW - 0.55, 0.98, true, true);
     lights = addHeadlightsAndTail(body, W - 0.55, -halfL + 0.1, halfL, wr + 1.65, wr + 2.15);
-    cockpit = addCockpitDash(body, spec.fpvOffset[0], spec.fpvOffset[1], spec.fpvOffset[2], W - 0.95);
+    cockpit = createVehicleCockpit(spec, body);
+    cockpit.dashGroup.visible = false;
   }
 
   let flashTimer = 0;
@@ -982,9 +947,7 @@ function buildSculptedCommercialVehicle(spec) {
       body.position.y = state.heave || 0;
       body.rotation.x = state.pitchLean;
       body.rotation.z = state.rollLean;
-      if (cockpit?.steeringWheel) {
-        cockpit.steeringWheel.rotation.z = -state.steerAngle * 2.2;
-      }
+      cockpit?.update(dt, state);
 
       if (lights) {
         const hlOn = state.headlightsOn;
@@ -1035,6 +998,7 @@ function buildSculptedCommercialVehicle(spec) {
 function buildMintGlbVehicle(spec) {
   const root = new T.Group();
   const body = new T.Group();
+  root.userData.body = body;
   root.add(body);
 
   const halfW = spec.width / 2;
@@ -1092,14 +1056,8 @@ function buildMintGlbVehicle(spec) {
     strobe = { redHalo, blueHalo, rearRedHalo, rearBlueHalo, redLight, blueLight };
   }
 
-  // Cockpit dash visible in 1st-person mode
-  const cockpit = addCockpitDash(
-    body,
-    spec.fpvOffset[0],
-    spec.fpvOffset[1],
-    spec.fpvOffset[2],
-    spec.width - 1.1,
-  );
+  // Bespoke 3D cockpit dash visible in 1st-person mode
+  const cockpit = createVehicleCockpit(spec, body);
   cockpit.dashGroup.visible = false;
 
   // Lightweight rounded placeholder while GLB downloads
@@ -1157,9 +1115,7 @@ function buildMintGlbVehicle(spec) {
       body.position.y = state.heave || 0;
       body.rotation.x = state.pitchLean;
       body.rotation.z = state.rollLean;
-      if (cockpit?.steeringWheel) {
-        cockpit.steeringWheel.rotation.z = -state.steerAngle * 2.2;
-      }
+      cockpit?.update(dt, state);
 
       const hlOn = state.headlightsOn;
       beam.intensity = hlOn ? (state.isDark ? 125 : 22) : 0;

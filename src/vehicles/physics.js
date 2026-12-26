@@ -24,12 +24,14 @@ function engineTorqueFactor(rpm, idle, peak, redline) {
   return 1.0 - 0.36 * t * t;
 }
 
-// Pacejka-inspired Magic Formula lateral grip curve (returns normalized force in [-1, 1])
+// Pacejka-inspired Magic Formula lateral grip curve (returns normalized force in [-1, 1]).
+// Peaks crisply near ~9 deg slip and holds a strong forgiving plateau so keyboard full-lock never plows!
 function pacejkaLateral(slipAngleRad, stiffness = 8.5) {
+  const s = clamp(slipAngleRad, -0.42, 0.42);
   const B = stiffness;
-  const C = 1.42;
-  const E = 0.28;
-  const Bx = B * slipAngleRad;
+  const C = 1.18;
+  const E = 0.35;
+  const Bx = B * s;
   return Math.sin(C * Math.atan(Bx - E * (Bx - Math.atan(Bx))));
 }
 
@@ -100,15 +102,27 @@ export function createWheeledPhysics(spec, spawn) {
     impactSpeed: 0,
     lastHitKind: null,
     roadMu: 1.0, // updated from weather (dry=1.0, rain=0.72)
+    sparkX: spawn.x,
+    sparkY: spawn.y,
+    sparkIntensity: 0,
+    shakeIntensity: 0,
   };
 
   let roadBumpPhase = 0;
   let smoothAFwd = 0;
+  let prevWheelH = [0, 0, 0, 0];
+  let wheelCurbCooldown = [0, 0, 0, 0];
+  let terrainPitch = 0;
+  let terrainRoll = 0;
 
   function resetTo(pose) {
     state.x = pose.x;
     state.y = pose.y;
     state.alt = 0;
+    prevWheelH = [0, 0, 0, 0];
+    wheelCurbCooldown = [0, 0, 0, 0];
+    terrainPitch = 0;
+    terrainRoll = 0;
     state.vx = 0;
     state.vy = 0;
     state.vz = 0;
@@ -145,23 +159,32 @@ export function createWheeledPhysics(spec, spawn) {
     // Real cars can't crank 30 deg of wheel lock at 50 mph without spinning out!
     // Limit max steer by the sustainable lateral-G cornering radius at the current speed.
     const muEnv = spec.tireGripMu * roadSurfaceMu;
-    const maxLatAccel = 1.08 * muEnv * GRAVITY;
+    // --- 1. Crisp GTA-Style Speed-Aware Steering Envelope (Responsive on Keyboard & Gamepad!) ---
+    // Full steering authority through city cornering speeds; progressively tapers at highway speed
+    // so 90-degree Cambridge intersections feel effortless on keyboard without high-speed twitchiness.
+    const maxLatAccel = 1.85 * muEnv * GRAVITY;
     const speedSteerCap =
-      absFwd > 8
-        ? Math.atan((maxLatAccel * spec.wheelbase) / (absFwd * absFwd))
+      absFwd > 14
+        ? Math.atan((maxLatAccel * spec.wheelbase) / (absFwd * absFwd)) + 0.055
         : spec.maxSteerRad;
-    const steerLimit = clamp(speedSteerCap, 0.055, spec.maxSteerRad);
+    const steerLimit = clamp(speedSteerCap, 0.13, spec.maxSteerRad);
 
-    // Subtle caster self-aligning counter-steer when the rear steps out
+    // Only apply gentle counter-steer assist when genuinely oversteering/sliding (never fighting normal turn-in!)
+    const driftBeta = absFwd > 14 ? Math.atan2(vRight, absFwd) : 0;
+    const isOversteering = Math.abs(driftBeta) > 0.22;
     const slipAssist =
-      absFwd > 10 && !drive.handbrake
-        ? clamp(Math.atan2(vRight, absFwd) * (drive.isKeyboardSteer ? 0.55 : 0.25), -0.22, 0.22)
+      isOversteering && !drive.handbrake
+        ? clamp(
+            Math.sign(driftBeta) * (Math.abs(driftBeta) - 0.22) * (drive.steer === 0 ? 0.55 : 0.22),
+            -0.2,
+            0.2,
+          )
         : 0;
 
     const targetSteer = clamp(drive.steer * steerLimit + slipAssist, -spec.maxSteerRad, spec.maxSteerRad);
-    // Snappy at city speeds, smoother and more progressive at higher speeds
-    const hiSpeedFactor = clamp(absFwd / 65, 0, 1);
-    const turnInRate = drive.steer !== 0 ? 5.6 - hiSpeedFactor * 2.2 : 11.5;
+    // Snappy keyboard turn-in & crisp self-centering on release
+    const hiSpeedFactor = clamp(absFwd / 85, 0, 1);
+    const turnInRate = drive.steer !== 0 ? 10.8 - hiSpeedFactor * 3.4 : 15.0;
     state.steerAngle += (targetSteer - state.steerAngle) * Math.min(1, dt * turnInRate);
 
     // --- 2. Automatic Transmission & Reverse Selection ---
@@ -341,20 +364,22 @@ export function createWheeledPhysics(spec, spawn) {
       0,
       drive.handbrake ? 0.94 : 0.84,
     );
-    const frontLatCap = mu * fzFront * Math.sqrt(Math.max(0.2, 1 - frontLongRatio * frontLongRatio));
-    // Slight natural rear stability bias (+6%) prevents nervous twitchiness unless handbraking or hard oversteer
+    // GTA-style responsive city cornering bite: crisp lateral authority (~1.78G dry) to carve 90° Cambridge
+    // street corners cleanly in ~1.1s on keyboard while still sliding smoothly on handbrake or rain!
+    const frontLatCap = mu * fzFront * 1.82 * Math.sqrt(Math.max(0.32, 1 - frontLongRatio * frontLongRatio));
     const rearLatCap =
       mu *
       fzRear *
-      1.06 *
-      Math.sqrt(Math.max(0.14, 1 - rearLongRatio * rearLongRatio)) *
-      (drive.handbrake ? 0.36 : 1.0);
+      1.74 *
+      Math.sqrt(Math.max(0.22, 1 - rearLongRatio * rearLongRatio)) *
+      (drive.handbrake ? 0.32 : 1.0);
 
-    let fyFront = -pacejkaLateral(alphaFront, spec.tireCornerStiff) * frontLatCap * speedBlend;
-    let fyRear = -pacejkaLateral(alphaRear, spec.tireCornerStiff * 1.12) * rearLatCap * speedBlend;
+    let fyFront = -pacejkaLateral(alphaFront, spec.tireCornerStiff * 1.25) * frontLatCap * speedBlend;
+    let fyRear = -pacejkaLateral(alphaRear, spec.tireCornerStiff * 1.2) * rearLatCap * speedBlend;
 
-    // Gentle yaw-rate damping (real tire relaxation & aero yaw damping)
-    const yawDampTorque = -state.yawRate * inertiaYaw * (absFwd > 8 ? 1.8 : 4.5);
+    // Light yaw damping while actively turning (never fights your steering!), crisper damping when straightening out
+    const dampCoeff = absFwd <= 8 ? 3.0 : drive.steer !== 0 ? 0.18 : 3.0;
+    const yawDampTorque = -state.yawRate * inertiaYaw * dampCoeff;
 
     // Low-speed kinematic damping so stopped/creeping vehicles don't drift sideways
     if (absFwd < 4.5) {
@@ -433,6 +458,11 @@ export function createWheeledPhysics(spec, spawn) {
       joltPitch = res.joltPitch;
       joltRoll = res.joltRoll;
       if (res.hitKind) state.lastHitKind = res.hitKind;
+      if (res.sparkIntensity > state.sparkIntensity) {
+        state.sparkIntensity = res.sparkIntensity;
+        state.sparkX = res.sparkX;
+        state.sparkY = res.sparkY;
+      }
     } else {
       state.x = nextX;
       state.y = nextY;
@@ -446,9 +476,9 @@ export function createWheeledPhysics(spec, spawn) {
           Math.min(1, absFwd / 35)
         : 0;
 
-    // Target static equilibrium angles driven by real accelerations & CG height
-    const eqPitch = clamp((-aFwd / GRAVITY) * (spec.cgHeight / spec.wheelbase) * 0.34, -0.14, 0.14);
-    const eqRoll = clamp((aRight / GRAVITY) * (spec.cgHeight / spec.track) * 0.38, -0.16, 0.16);
+    // Target static equilibrium angles driven by real accelerations, CG height & 4-wheel curb straddling
+    const eqPitch = clamp((-aFwd / GRAVITY) * (spec.cgHeight / spec.wheelbase) * 0.34 + terrainPitch, -0.16, 0.16);
+    const eqRoll = clamp((aRight / GRAVITY) * (spec.cgHeight / spec.track) * 0.38 + terrainRoll, -0.18, 0.18);
 
     // Inject collision impact jolts into suspension velocity
     if (impactSpeed > 4) {
@@ -507,6 +537,7 @@ export function createWheeledPhysics(spec, spawn) {
   function step(dt, input, collision, roadSurfaceMu = 1.0) {
     const drive = input || { throttle: 0, brake: 0, steer: 0, handbrake: false };
     state.roadMu = roadSurfaceMu;
+    state.sparkIntensity = 0;
     // 4 substeps per frame (~240 Hz) keeps stiff tire & spring-damper ODEs rock-solid!
     const subSteps = 4;
     const subDt = dt / subSteps;
@@ -515,7 +546,96 @@ export function createWheeledPhysics(spec, spawn) {
       const imp = stepSub(subDt, drive, collision, roadSurfaceMu);
       if (imp > peakImpact) peakImpact = imp;
     }
+
+    // 4-wheel surface elevation & real 5-inch granite curb step / resistance / suspension bump!
+    if (collision && typeof collision.getGroundHeight === "function") {
+      const sinY = Math.sin(state.yaw);
+      const cosY = Math.cos(state.yaw);
+      const halfTrack = spec.track * 0.5;
+      const wheels = [
+        [lFront, -halfTrack], // FL
+        [lFront, halfTrack], // FR
+        [-lRear, -halfTrack], // RL
+        [-lRear, halfTrack], // RR
+      ];
+      const curH = [0, 0, 0, 0];
+      const spd = Math.hypot(state.vx, state.vy);
+      let climbed = false;
+      let dropped = false;
+      let curbDeflected = false;
+
+      for (let i = 0; i < 4; i++) {
+        if (wheelCurbCooldown[i] > 0) wheelCurbCooldown[i] = Math.max(0, wheelCurbCooldown[i] - dt);
+        const [lf, lr] = wheels[i];
+        const wx = state.x + sinY * lf + cosY * lr;
+        const wy = state.y + cosY * lf - sinY * lr;
+        const h = collision.getGroundHeight(wx, wy);
+        curH[i] = h;
+        const dh = h - prevWheelH[i];
+
+        // ONLY treat road (<= 0.08 ft) -> raised sidewalk/island (>= 0.35 ft) at a mapped curb as a curb step!
+        // Grass, lawns, and parcel seams roll completely freely with zero barrier resistance!
+        const isTrueCurbStepUp = prevWheelH[i] <= 0.08 && h >= 0.35 && wheelCurbCooldown[i] <= 0;
+        const isTrueCurbStepDown = prevWheelH[i] >= 0.35 && h <= 0.08 && wheelCurbCooldown[i] <= 0;
+
+        if (isTrueCurbStepUp) {
+          const cb = collision.probeCurb ? collision.probeCurb(wx, wy, 2.2) : null;
+          // Slow creeping brush against a real granite curb gently resists; throttle climbs right over it
+          if (!curbDeflected && cb && spd < 4.0 && (drive.throttle || 0) < 0.25) {
+            const vn = state.vx * cb.nx + state.vy * cb.ny;
+            if (vn < 0) {
+              state.x += cb.nx * 0.14;
+              state.y += cb.ny * 0.14;
+              state.vx -= 1.02 * vn * cb.nx;
+              state.vy -= 1.02 * vn * cb.ny;
+              curH[i] = prevWheelH[i];
+              curbDeflected = true;
+              continue;
+            }
+          }
+          // Climbing / jumping up the 5-inch granite curb: crisp suspension kick + tire thud!
+          climbed = true;
+          wheelCurbCooldown[i] = 0.35;
+          const kick = 0.38 + Math.min(0.85, spd * 0.015);
+          state.heaveVel += Math.min(1.4, 0.42 + spd * 0.028);
+          state.pitchVel += (i < 2 ? -1 : 1) * kick;
+          state.rollVel += (i % 2 === 0 ? 1 : -1) * kick * 0.8;
+        } else if (isTrueCurbStepDown) {
+          dropped = true;
+          wheelCurbCooldown[i] = 0.35;
+          state.heaveVel -= Math.min(1.1, 0.34 + spd * 0.02);
+          state.pitchVel += (i < 2 ? 1 : -1) * (0.24 + Math.min(0.5, spd * 0.01));
+        }
+      }
+
+      if (climbed) {
+        state.vx *= 0.975;
+        state.vy *= 0.975;
+        state.lastHitKind = "curb";
+        const curbThud = Math.min(14, 6.2 + spd * 0.18);
+        if (curbThud > peakImpact) peakImpact = curbThud;
+      } else if (dropped) {
+        const dropThud = Math.min(10, 4.2 + spd * 0.14);
+        if (dropThud > peakImpact) peakImpact = dropThud;
+      }
+
+      prevWheelH = curH;
+      const targetAlt = (curH[0] + curH[1] + curH[2] + curH[3]) * 0.25;
+      const followRate = targetAlt > state.alt ? 18 : 13;
+      state.alt += (targetAlt - state.alt) * Math.min(1, dt * followRate);
+
+      const hFront = (curH[0] + curH[1]) * 0.5;
+      const hRear = (curH[2] + curH[3]) * 0.5;
+      const hLeft = (curH[0] + curH[2]) * 0.5;
+      const hRight = (curH[1] + curH[3]) * 0.5;
+      terrainPitch = clamp(-(hFront - hRear) / Math.max(4, spec.wheelbase), -0.09, 0.09);
+      terrainRoll = clamp((hRight - hLeft) / Math.max(3, spec.track), -0.11, 0.11);
+    }
+
     state.impactSpeed = peakImpact;
+    // Tactile GTA camera micro-shake on impacts & curb hits (decays smoothly)
+    const hitShake = peakImpact > 5 ? clamp((peakImpact - 4) * 0.022, 0, 0.9) : 0;
+    state.shakeIntensity = Math.max(hitShake, state.shakeIntensity * Math.exp(-9.5 * dt));
   }
 
   function applyToObject(obj) {

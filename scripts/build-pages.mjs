@@ -40,8 +40,12 @@ copyFile(path.join(ROOT, "CREDITS.md"), "CREDITS.md");
 copyFile(path.join(ROOT, "dist/game.js"), "dist/game.js");
 fs.writeFileSync(path.join(SITE, ".nojekyll"), "");
 
-// CC0 vehicle & traffic GLB meshes
-copyDir(path.join(ROOT, "assets"), "assets", (name) => name.endsWith(".glb"));
+// CC0 vehicle & traffic GLB meshes + original UI artwork
+copyDir(
+  path.join(ROOT, "assets"),
+  "assets",
+  (name) => name.endsWith(".glb") || name.endsWith(".webp") || name.endsWith(".png") || name.endsWith(".jpg"),
+);
 
 // Only the static Open Cambridge runtime files actually fetched by the browser
 for (const f of [

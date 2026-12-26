@@ -15,7 +15,13 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b1320'/%3E%3Cpath d='M14 42l18-24 18 24-18-7z' fill='%2338bdf8'/%3E%3C/svg%3E"
     />
-    <title>Cambridge Drive &amp; Fly · Open Cambridge 3D</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Anton&family=Bangers&family=Oswald:wght@700&display=swap"
+      rel="stylesheet"
+    />
+    <title>Cambridge Driving School (CDS) · Open Cambridge 3D</title>
     <style>
       * {
         box-sizing: border-box;
@@ -137,6 +143,19 @@
         padding: 1px 6px;
         border-radius: 999px;
         font-weight: 700;
+      }
+      #coordsBtn {
+        padding: 1px 6px;
+        font-size: 10px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #94a3b8;
+        background: rgba(15, 23, 42, 0.55);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 6px;
+      }
+      #coordsBtn:hover {
+        color: #f8fafc;
+        border-color: #38bdf8;
       }
       #trafficSummary {
         font-size: 11px;
@@ -289,6 +308,44 @@
         font-weight: 800;
         line-height: 1;
         font-variant-numeric: tabular-nums;
+        transition: color 0.15s;
+      }
+      #speedVal.warn {
+        color: #fbbf24;
+      }
+      #speedVal.over {
+        color: #f87171;
+      }
+      /* Authentic US Regulatory Speed Limit Sign inside Speedometer */
+      #speedLimitSign {
+        display: inline-flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: #f8fafc;
+        color: #090d16;
+        border: 2px solid #090d16;
+        outline: 1.5px solid #f8fafc;
+        border-radius: 5px;
+        padding: 2px 5px;
+        line-height: 1;
+        min-width: 36px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+      }
+      #speedLimitSign[hidden] {
+        display: none;
+      }
+      #speedLimitSign .sl-top {
+        font-size: 6.5px;
+        font-weight: 900;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+      #speedLimitVal {
+        font-size: 16px;
+        font-weight: 900;
+        margin-top: 1px;
+        font-variant-numeric: tabular-nums;
       }
       .unit {
         font-size: 11px;
@@ -427,54 +484,453 @@
       /* Toast */
       #toast {
         position: fixed;
-        top: calc(74px + var(--safe-top));
+        top: calc(122px + var(--safe-top));
         left: 50%;
         transform: translateX(-50%);
         padding: 8px 16px;
         font-weight: 700;
         font-size: 13px;
-        z-index: 15;
+        z-index: 18;
         pointer-events: none;
       }
 
-      /* Loading Overlay */
-      #loadingOverlay {
+      /* 3D Floating Cambridge Landmark Labels */
+      #landmarkLayer {
         position: fixed;
         inset: 0;
-        background: radial-gradient(circle at 50% 35%, #16253c, #090f1a);
+        pointer-events: none;
+        overflow: hidden;
+        z-index: 7;
+      }
+      .landmark-pin {
+        position: fixed;
+        top: 0;
+        left: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 4px 10px 4px 8px;
+        background: rgba(9, 15, 28, 0.78);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        border: 1px solid rgba(148, 163, 184, 0.34);
+        border-radius: 999px;
+        color: #f8fafc;
+        pointer-events: auto;
+        cursor: pointer;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+        will-change: transform, opacity;
+      }
+      .landmark-pin:hover {
+        background: rgba(15, 28, 52, 0.94);
+        border-color: #7dd3fc;
+      }
+      .landmark-pin.is-target {
+        border-color: #fbbf24;
+        background: rgba(30, 22, 8, 0.9);
+        box-shadow: 0 0 18px rgba(251, 191, 36, 0.45);
+      }
+      .lm-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        box-shadow: 0 0 8px currentColor;
+      }
+      .lm-body {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        line-height: 1.15;
+      }
+      .lm-title {
+        font-size: 11px;
+        font-weight: 800;
+        white-space: nowrap;
+      }
+      .lm-meta {
+        font-size: 9.5px;
+        color: #94a3b8;
+        white-space: nowrap;
+      }
+      .lm-meta b {
+        color: #7dd3fc;
+      }
+      .lm-stem {
+        position: absolute;
+        left: 50%;
+        top: 100%;
+        width: 1.5px;
+        height: 14px;
+        background: linear-gradient(180deg, rgba(148, 163, 184, 0.65), transparent);
+        pointer-events: none;
+      }
+
+      /* Active Mission / GPS Objective Banner (GTA-style top-center bar) */
+      #missionBanner {
+        position: fixed;
+        top: calc(66px + var(--safe-top));
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 14px;
+        max-width: min(560px, calc(100vw - 24px));
+        z-index: 16;
+      }
+      #missionBanner[hidden] {
+        display: none;
+      }
+      .mb-info {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      #mbTitle {
+        font-size: 11px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #7dd3fc;
+      }
+      #mbObjective {
+        font-size: 13px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+      #mbMeta {
+        font-size: 11px;
+        color: #cbd5e1;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Campus Missions Drawer */
+      #missionPanel {
+        position: fixed;
+        top: calc(68px + var(--safe-top));
+        left: calc(12px + var(--safe-left));
+        width: min(360px, calc(100vw - 24px));
+        max-height: calc(100dvh - 170px);
+        overflow-y: auto;
+        padding: 13px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        z-index: 26;
+      }
+      #missionPanel[hidden] {
+        display: none;
+      }
+      .mp-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .mp-head h3 {
+        margin: 0;
+        font-size: 14px;
+        color: #f8fafc;
+      }
+      .mp-sub {
+        font-size: 11px;
+        color: #94a3b8;
+        margin: -4px 0 2px;
+      }
+      .mission-card {
+        text-align: left;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        padding: 9px 11px;
+        background: rgba(15, 23, 42, 0.82);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 11px;
+      }
+      .mission-card:hover {
+        border-color: #38bdf8;
+        background: rgba(30, 41, 59, 0.92);
+      }
+      .mission-card.active {
+        border-color: #fbbf24;
+        background: rgba(30, 38, 56, 0.95);
+      }
+      .mc-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 12.5px;
+        font-weight: 800;
+      }
+      .mc-school {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #7dd3fc;
+      }
+      .mc-desc {
+        font-size: 11px;
+        font-weight: 500;
+        color: #cbd5e1;
+      }
+      .mc-grade {
+        background: rgba(16, 185, 129, 0.25);
+        border: 1px solid #34d399;
+        color: #6ee7b7;
+        border-radius: 6px;
+        padding: 1px 6px;
+        font-size: 10px;
+        font-weight: 800;
+      }
+
+      /* Cel-Shaded GTA-Style Title Screen & Loading Overlay */
+      #titleScreen {
+        position: fixed;
+        inset: 0;
+        z-index: 60;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 14px;
-        z-index: 50;
-        text-align: center;
-        padding: 24px;
+        padding: 20px;
+        background: #070a10;
+        overflow: hidden;
+        transition: opacity 0.45s ease, transform 0.45s ease;
       }
-      #loadingOverlay[hidden] {
+      #titleScreen.leaving {
+        opacity: 0;
+        transform: scale(1.04);
+        pointer-events: none;
+      }
+      #titleScreen[hidden] {
         display: none;
       }
-      #loadingOverlay h1 {
-        margin: 0;
-        font-size: 28px;
-        letter-spacing: -0.02em;
+      .title-art-bg {
+        position: absolute;
+        inset: 0;
+        background-image: url("assets/ui/title-art.jpg");
+        background-size: cover;
+        background-position: center;
+        filter: saturate(1.1) contrast(1.04);
+        animation: titlePan 24s ease-in-out infinite alternate;
+      }
+      @keyframes titlePan {
+        from {
+          transform: scale(1.01);
+        }
+        to {
+          transform: scale(1.06);
+        }
+      }
+      .title-vignette {
+        position: absolute;
+        inset: 0;
+        background:
+          radial-gradient(ellipse at center, rgba(6, 10, 18, 0.72) 0%, rgba(6, 10, 18, 0.34) 48%, rgba(4, 7, 13, 0.74) 100%);
+        pointer-events: none;
+      }
+      .title-frame-border {
+        position: absolute;
+        inset: 0;
+        border: 8px solid #05070b;
+        pointer-events: none;
+      }
+      .title-center {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 14px;
+        max-width: min(760px, 94vw);
+      }
+      .cds-logo-wrap {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        user-select: none;
+        filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.85));
+      }
+      .cds-stack {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        line-height: 0.86;
+        font-family: "Anton", Impact, "Arial Black", sans-serif;
+        letter-spacing: 0.015em;
+        color: #ffffff;
+        -webkit-text-stroke: 8px #05070b;
+        paint-order: stroke fill;
+        text-shadow:
+          6px 6px 0 #05070b,
+          -3px -3px 0 #05070b,
+          3px -3px 0 #05070b,
+          -3px 3px 0 #05070b;
+      }
+      .cds-line-1 {
+        font-size: clamp(44px, 7.6vw, 88px);
+        transform: rotate(-1.5deg);
+      }
+      .cds-line-2 {
+        font-size: clamp(48px, 8.2vw, 94px);
+        transform: rotate(-1.5deg) translateX(10px);
+      }
+      .cds-line-3 {
+        font-size: clamp(44px, 7.6vw, 88px);
+        transform: rotate(-1.5deg) translateX(-8px);
+      }
+      .cds-badge-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-top: 8px;
+        transform: rotate(-2deg);
+      }
+      .cds-emblem {
+        font-family: "Bangers", "Anton", Impact, sans-serif;
+        font-size: clamp(28px, 4.4vw, 46px);
+        letter-spacing: 0.08em;
+        color: #fef08a;
+        background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%);
+        border: 4px solid #05070b;
+        padding: 2px 16px 0;
+        border-radius: 6px;
+        box-shadow: 5px 5px 0 #05070b;
+        -webkit-text-stroke: 2.5px #05070b;
+        paint-order: stroke fill;
+      }
+      .cds-edition {
+        font-family: "Oswald", "Arial Narrow", Impact, sans-serif;
+        font-size: clamp(13px, 1.9vw, 18px);
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #05070b;
+        background: linear-gradient(180deg, #fde047 0%, #f59e0b 100%);
+        border: 3.5px solid #05070b;
+        padding: 6px 14px;
+        border-radius: 5px;
+        box-shadow: 5px 5px 0 #05070b;
+      }
+      .cds-tagline {
+        font-family: "Oswald", system-ui, sans-serif;
+        font-size: clamp(12px, 1.6vw, 15px);
+        font-weight: 700;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: #f8fafc;
+        background: rgba(5, 7, 11, 0.82);
+        border: 2.5px solid #05070b;
+        padding: 5px 14px;
+        border-radius: 4px;
+        box-shadow: 4px 4px 0 #05070b;
+      }
+      #titleLoadWrap {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        width: min(360px, 82vw);
+        margin-top: 6px;
+      }
+      #titleLoadWrap[hidden] {
+        display: none;
+      }
+      .cds-progress-track {
+        width: 100%;
+        height: 16px;
+        background: #0b0f18;
+        border: 3.5px solid #05070b;
+        border-radius: 4px;
+        box-shadow: 4px 4px 0 #05070b;
+        overflow: hidden;
+      }
+      .cds-progress-bar {
+        height: 100%;
+        width: 35%;
+        background: repeating-linear-gradient(
+          -45deg,
+          #fbbf24 0px,
+          #fbbf24 12px,
+          #f59e0b 12px,
+          #f59e0b 24px
+        );
+        animation: loadSlide 1.4s ease-in-out infinite alternate;
+      }
+      @keyframes loadSlide {
+        from {
+          width: 24%;
+        }
+        to {
+          width: 88%;
+        }
       }
       #loadingMsg {
-        color: var(--muted);
-        font-size: 14px;
+        font-family: "Oswald", system-ui, sans-serif;
+        font-size: 13px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #fde68a;
+        text-shadow: 2px 2px 0 #05070b;
       }
-      .spinner {
-        width: 34px;
-        height: 34px;
-        border: 3px solid rgba(56, 189, 248, 0.25);
-        border-top-color: #38bdf8;
-        border-radius: 50%;
-        animation: spin 0.8s linear infinite;
+      #titleMenuBtns {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 12px;
+        margin-top: 8px;
       }
-      @keyframes spin {
-        to {
-          transform: rotate(360deg);
-        }
+      #titleMenuBtns[hidden] {
+        display: none;
+      }
+      .cds-btn {
+        font-family: "Oswald", "Anton", Impact, sans-serif;
+        font-size: clamp(15px, 2vw, 19px);
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        padding: 11px 22px;
+        border: 3.5px solid #05070b;
+        border-radius: 5px;
+        box-shadow: 5px 5px 0 #05070b;
+        color: #05070b;
+        background: #f8fafc;
+        transition: transform 0.1s ease, box-shadow 0.1s ease, filter 0.1s ease;
+      }
+      .cds-btn:hover {
+        transform: translate(-2px, -2px);
+        box-shadow: 7px 7px 0 #05070b;
+        filter: brightness(1.06);
+      }
+      .cds-btn:active {
+        transform: translate(2px, 2px);
+        box-shadow: 3px 3px 0 #05070b;
+      }
+      .cds-btn.primary {
+        background: linear-gradient(180deg, #fde047 0%, #f59e0b 100%);
+        color: #05070b;
+      }
+      .cds-btn.missions {
+        background: linear-gradient(180deg, #ef4444 0%, #b91c1c 100%);
+        color: #ffffff;
+      }
+      .cds-btn.drone {
+        background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+        color: #ffffff;
+      }
+      .cds-footer-hint {
+        font-family: "Oswald", system-ui, sans-serif;
+        font-size: 11px;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: #e2e8f0;
+        background: rgba(5, 7, 11, 0.72);
+        padding: 4px 12px;
+        border-radius: 999px;
+        border: 2px solid #05070b;
       }
 
       /* Controls Modal */
@@ -665,6 +1121,19 @@
   <body>
     <canvas id="gameCanvas"></canvas>
 
+    <!-- 3D Floating Cambridge Landmark Labels -->
+    <div id="landmarkLayer" data-ui></div>
+
+    <!-- Active Campus Mission / GPS Route Objective Banner -->
+    <div id="missionBanner" class="glass" data-ui hidden>
+      <div class="mb-info">
+        <div id="mbTitle">CAMPUS MISSION</div>
+        <div id="mbObjective">Head to destination</div>
+        <div id="mbMeta">0 ft · 0:00</div>
+      </div>
+      <button id="btnCancelMission" type="button">Cancel</button>
+    </div>
+
     <!-- FPV Drone Artificial Horizon OSD -->
     <div id="fpvOsd" hidden>
       <div class="osd-center">
@@ -683,6 +1152,7 @@
         <div id="streetName">Central Square</div>
         <div class="sub-row">
           <span id="compassVal">N 000°</span>
+          <button id="coordsBtn" type="button" title="Click to copy exact map coordinates">X 0 · Y 0</button>
           <span id="gamepadBadge" hidden>Gamepad</span>
         </div>
         <div id="trafficSummary">Traffic: Loading…</div>
@@ -690,6 +1160,8 @@
 
       <div id="topActions" class="glass">
         <select id="spawnSelect" aria-label="Cambridge location"></select>
+        <button id="btnMissions" type="button">Missions</button>
+        <button id="btnLabels" type="button" class="on">Labels: ON</button>
         <button id="btnTraffic" type="button" class="on">Traffic &amp; Time</button>
         <button id="btnCamera" type="button">Cam: 3rd Person</button>
         <button id="btnMode" type="button">Lights: ON</button>
@@ -698,9 +1170,20 @@
         <button id="btnReset" type="button">Reset</button>
         <button id="btnTouchToggle" type="button">Touch</button>
         <button id="btnMute" type="button">Sound: ON</button>
+        <button id="btnTitle" type="button">Title</button>
         <button id="btnHelp" type="button">Controls</button>
       </div>
     </header>
+
+    <!-- Cambridge University Missions Panel -->
+    <aside id="missionPanel" class="glass" data-ui hidden>
+      <div class="mp-head">
+        <h3>Cambridge Campus Missions</h3>
+        <button id="btnCloseMissions" type="button">Close</button>
+      </div>
+      <p class="mp-sub">Select a university mission, or click any 3D floating landmark label to set a GPS route.</p>
+      <div id="missionList" style="display: flex; flex-direction: column; gap: 7px"></div>
+    </aside>
 
     <!-- Traffic & Date/Time Panel -->
     <aside id="trafficPanel" class="glass" data-ui hidden>
@@ -710,7 +1193,7 @@
       </div>
       <div>
         <label for="trafficDateTime" style="display: block; font-size: 11px; color: #94a3b8; margin-bottom: 4px">
-          Simulated Cambridge Date &amp; Time (default: right now)
+          Simulated Cambridge Date &amp; Time (default: today 11:00 AM)
         </label>
         <input id="trafficDateTime" type="datetime-local" />
       </div>
@@ -736,6 +1219,10 @@
       <div class="speed-row">
         <span id="speedVal">0</span>
         <span class="unit">mph</span>
+        <div id="speedLimitSign" title="Cambridge Speed Limit">
+          <span class="sl-top">LIMIT</span>
+          <span id="speedLimitVal">25</span>
+        </div>
         <span id="gearBadge">N</span>
       </div>
       <div id="rpmRow">
@@ -831,6 +1318,7 @@
               <li><strong>C</strong>: Toggle 1st-Person (Cockpit/FPV) ↔ 3rd-Person</li>
               <li><strong>Drag / Scroll</strong>: Orbit &amp; Zoom · <strong>V</strong>: Look Back</li>
               <li><strong>T</strong>: Teleport Landmark · <strong>L</strong>: Time of Day</li>
+              <li><strong>J</strong>: Campus Missions · <strong>B</strong>: Toggle 3D Building Labels (click any label for GPS route!)</li>
               <li><strong>Mobile</strong>: Dual touch sticks / pedals auto-enable on touchscreens (or click <strong>Touch</strong>).</li>
             </ul>
           </div>
@@ -838,11 +1326,39 @@
       </div>
     </div>
 
-    <!-- Loading Screen -->
-    <div id="loadingOverlay">
-      <div class="spinner"></div>
-      <h1>Cambridge Drive &amp; Fly</h1>
-      <div id="loadingMsg">Loading Open Cambridge 3D city…</div>
+    <!-- Cel-Shaded GTA-Style Title Screen: Cambridge Driving School (CDS) -->
+    <div id="titleScreen" data-ui>
+      <div class="title-art-bg"></div>
+      <div class="title-vignette"></div>
+      <div class="title-frame-border"></div>
+      <div class="title-center">
+        <div class="cds-logo-wrap">
+          <div class="cds-stack" aria-label="Cambridge Driving School">
+            <span class="cds-line-1">Cambridge</span>
+            <span class="cds-line-2">Driving</span>
+            <span class="cds-line-3">School</span>
+          </div>
+          <div class="cds-badge-row">
+            <span class="cds-emblem">CDS</span>
+            <span class="cds-edition">Campus Edition · Est. 1630</span>
+          </div>
+        </div>
+
+        <div class="cds-tagline">Harvard · MIT · Lesley · Real 3D Cambridge Streets &amp; FPV Drone</div>
+
+        <div id="titleLoadWrap">
+          <div class="cds-progress-track"><div class="cds-progress-bar"></div></div>
+          <div id="loadingMsg">Loading Open Cambridge 3D city…</div>
+        </div>
+
+        <div id="titleMenuBtns" hidden>
+          <button id="btnStartDrive" class="cds-btn primary" type="button">Start Driving</button>
+          <button id="btnStartMissions" class="cds-btn missions" type="button">Campus Missions</button>
+          <button id="btnStartDrone" class="cds-btn drone" type="button">Fly FPV Drone</button>
+        </div>
+
+        <div class="cds-footer-hint">Keyboard · Xbox / PS Gamepad · Mobile Touch · Built on Open Cambridge</div>
+      </div>
     </div>
 
     <script type="module" src="dist/game.js"></script>

@@ -21,6 +21,8 @@ export function createHUD(callbacks) {
   const osdHdgEl = $("osdHdg");
 
   const speedVal = $("speedVal");
+  const speedLimitSign = $("speedLimitSign");
+  const speedLimitVal = $("speedLimitVal");
   const gearBadge = $("gearBadge");
   const rpmRow = $("rpmRow");
   const rpmFill = $("rpmFill");
@@ -29,6 +31,13 @@ export function createHUD(callbacks) {
   const altVal = $("altVal");
   const streetEl = $("streetName");
   const compassEl = $("compassVal");
+  const coordsBtn = $("coordsBtn");
+  let lastCoordText = "";
+  coordsBtn?.addEventListener("click", () => {
+    if (!lastCoordText) return;
+    navigator.clipboard?.writeText(lastCoordText).catch(() => {});
+    showToast(`Copied location: ${lastCoordText}`, 2200);
+  });
   const vehicleTitle = $("vehicleTitle");
   const vehicleTag = $("vehicleTag");
   const camBtn = $("btnCamera");
@@ -36,6 +45,14 @@ export function createHUD(callbacks) {
   const lightBtn = $("btnLight");
   const fxBtn = $("btnPostFX");
   const muteBtn = $("btnMute");
+  const missionsBtn = $("btnMissions");
+  const missionPanel = $("missionPanel");
+  const missionListEl = $("missionList");
+  const missionBanner = $("missionBanner");
+  const mbTitle = $("mbTitle");
+  const mbObjective = $("mbObjective");
+  const mbMeta = $("mbMeta");
+  const labelsBtn = $("btnLabels");
   const trafficBtn = $("btnTraffic");
   const trafficPanel = $("trafficPanel");
   const trafficToggleBtn = $("btnTrafficToggle");
@@ -87,6 +104,64 @@ export function createHUD(callbacks) {
   muteBtn.addEventListener("click", () => callbacks.onToggleMute());
   $("btnHelp").addEventListener("click", () => toggleHelp());
   $("btnCloseHelp").addEventListener("click", () => toggleHelp(false));
+
+  // Campus Missions & 3D Floating Labels UI wiring
+  function toggleMissionsPanel(force) {
+    if (!missionPanel) return;
+    const show = typeof force === "boolean" ? force : missionPanel.hidden;
+    missionPanel.hidden = !show;
+    missionsBtn?.classList.toggle("on", show);
+  }
+  missionsBtn?.addEventListener("click", () => toggleMissionsPanel());
+  $("btnCloseMissions")?.addEventListener("click", () => toggleMissionsPanel(false));
+  $("btnCancelMission")?.addEventListener("click", () => callbacks.onCancelMission?.());
+  labelsBtn?.addEventListener("click", () => callbacks.onToggleLabels?.());
+
+  function renderMissionList(missions, activeId, completedMap) {
+    if (!missionListEl) return;
+    missionListEl.innerHTML = "";
+    for (const m of missions) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "mission-card" + (m.id === activeId ? " active" : "");
+      const done = completedMap?.get(m.id);
+      const veh = VEHICLES.find((v) => v.id === m.vehicleId)?.shortName || m.vehicleId;
+      const gradeHtml = done ? `<span class="mc-grade">Grade ${done.grade} · ${done.timeSec}s</span>` : `<span style="font-size:10px;color:#94a3b8">${veh}</span>`;
+      card.innerHTML = `<div class="mc-top"><span>${m.title}</span>${gradeHtml}</div><div class="mc-school">${m.school} · ${m.stops.length} stops · Par ${m.parSec}s</div><div class="mc-desc">${m.summary}</div>`;
+      card.addEventListener("click", () => {
+        toggleMissionsPanel(false);
+        callbacks.onStartMission?.(m.id);
+      });
+      missionListEl.appendChild(card);
+    }
+  }
+
+  function syncLabels(on) {
+    if (!labelsBtn) return;
+    labelsBtn.textContent = on ? "Labels: ON" : "Labels: OFF";
+    labelsBtn.classList.toggle("on", Boolean(on));
+  }
+
+  function syncMissionBanner(status) {
+    if (!missionBanner) return;
+    if (!status) {
+      missionBanner.hidden = true;
+      return;
+    }
+    missionBanner.hidden = false;
+    const distStr = status.distFt < 1000 ? `${Math.round(status.distFt)} ft` : `${(status.distFt / 5280).toFixed(2)} mi`;
+    const mins = Math.floor(status.elapsed / 60);
+    const secs = String(Math.floor(status.elapsed % 60)).padStart(2, "0");
+    if (status.isWaypoint) {
+      mbTitle.textContent = `GPS WAYPOINT · ${status.school}`;
+      mbObjective.textContent = status.objective;
+      mbMeta.textContent = `${distStr} remaining${status.route?.nextStreet ? ` · via ${status.route.nextStreet}` : ""}`;
+    } else {
+      mbTitle.textContent = `${status.title} (${status.stopIndex + 1}/${status.stopTotal})`;
+      mbObjective.textContent = status.objective;
+      mbMeta.textContent = `${distStr} · ${mins}:${secs} / Par ${status.parSec}s${status.impacts ? ` · ${status.impacts} bumps` : " · Clean driving"}`;
+    }
+  }
 
   // Traffic & Date/Time Panel wiring
   function toLocalInputValue(d) {
@@ -152,6 +227,7 @@ export function createHUD(callbacks) {
     vehicleTitle.textContent = spec.name;
     vehicleTag.textContent = spec.tagline;
     altWrap.hidden = spec.category !== "drone";
+    if (speedLimitSign) speedLimitSign.hidden = spec.category === "drone";
     if (rpmRow) rpmRow.hidden = spec.category === "drone";
     if (gearBadge) gearBadge.hidden = spec.category === "drone";
     for (const [id, btn] of dockButtons) {
@@ -258,7 +334,7 @@ export function createHUD(callbacks) {
     }
   }
 
-  function drawMinimap(state, mapData) {
+  function drawMinimap(state, mapData, missionStatus = null) {
     const size = miniCanvas.width;
     const half = size / 2;
     const scale = 0.24; // pixels per foot
@@ -300,6 +376,23 @@ export function createHUD(callbacks) {
     miniCtx.lineCap = "round";
     miniCtx.lineJoin = "round";
     miniCtx.stroke();
+
+    // Glowing GTA-style Right-Lane GPS Route Line (strictly forward ahead of car — zero tail behind!)
+    const routePts = missionStatus?.remainingPoints?.length >= 2
+      ? missionStatus.remainingPoints
+      : missionStatus?.route?.points;
+    if (routePts && routePts.length >= 2) {
+      miniCtx.beginPath();
+      miniCtx.moveTo(routePts[0][0] * 10, routePts[0][1] * 10);
+      for (let i = 1; i < routePts.length; i++) {
+        miniCtx.lineTo(routePts[i][0] * 10, routePts[i][1] * 10);
+      }
+      miniCtx.strokeStyle = missionStatus.isWaypoint ? "#38bdf8" : "#fbbf24";
+      miniCtx.lineWidth = 175;
+      miniCtx.lineCap = "round";
+      miniCtx.lineJoin = "round";
+      miniCtx.stroke();
+    }
     miniCtx.restore();
 
     // Landmark pins
@@ -313,8 +406,31 @@ export function createHUD(callbacks) {
       if (Math.hypot(rx - half, ry - half) > half - 10) continue;
       miniCtx.fillStyle = "#38bdf8";
       miniCtx.beginPath();
-      miniCtx.arc(rx, ry, 4, 0, Math.PI * 2);
+      miniCtx.arc(rx, ry, 3.5, 0, Math.PI * 2);
       miniCtx.fill();
+    }
+
+    // Active mission / GPS destination marker (clamped to radar rim if off-map so you always see direction!)
+    if (missionStatus?.target) {
+      const dx = (missionStatus.target.x - state.x) * scale;
+      const dy = -(missionStatus.target.y - state.y) * scale;
+      const cos = Math.cos(-state.yaw);
+      const sin = Math.sin(-state.yaw);
+      let rx = dx * cos - dy * sin;
+      let ry = dx * sin + dy * cos;
+      const rad = Math.hypot(rx, ry);
+      const maxR = half - 11;
+      if (rad > maxR && rad > 0.001) {
+        rx = (rx / rad) * maxR;
+        ry = (ry / rad) * maxR;
+      }
+      miniCtx.fillStyle = missionStatus.isWaypoint ? "#38bdf8" : "#fbbf24";
+      miniCtx.strokeStyle = "#0b1320";
+      miniCtx.lineWidth = 2.5;
+      miniCtx.beginPath();
+      miniCtx.arc(half + rx, half + ry, 6.2, 0, Math.PI * 2);
+      miniCtx.fill();
+      miniCtx.stroke();
     }
 
     // Player chevron in center
@@ -343,11 +459,27 @@ export function createHUD(callbacks) {
     miniCtx.fillText("N", nx, ny);
   }
 
-  function updateFrame(nowMs, spec, state, cameraMode, streetName, gamepadName, mapData) {
-    speedVal.textContent = String(Math.round(state.speedMph || 0));
+  function updateFrame(nowMs, spec, state, cameraMode, streetName, gamepadName, mapData, missionStatus = null) {
+    const mph = Math.round(state.speedMph || 0);
+    speedVal.textContent = String(mph);
+    const limit = state.speedLimitMph || 25;
+    if (spec.category === "wheeled") {
+      if (speedLimitVal) speedLimitVal.textContent = String(limit);
+      speedVal.classList.toggle("over", mph > limit + 10);
+      speedVal.classList.toggle("warn", mph > limit + 4 && mph <= limit + 10);
+    } else {
+      speedVal.classList.remove("over", "warn");
+    }
     const hdg = headingCardinal(state.yaw);
     compassEl.textContent = `${hdg.label} ${String(hdg.deg).padStart(3, "0")}°`;
     streetEl.textContent = streetName;
+    if (coordsBtn) {
+      const rx = Math.round(state.x || 0);
+      const ry = Math.round(state.y || 0);
+      const ra = Math.round(state.alt || 0);
+      coordsBtn.textContent = `X ${rx} · Y ${ry}`;
+      lastCoordText = `X=${rx}, Y=${ry}, Alt=${ra}ft (${streetName}, ${spec.id})`;
+    }
 
     if (spec.category === "wheeled") {
       if (gearBadge) gearBadge.textContent = state.gearLabel || "1";
@@ -393,8 +525,9 @@ export function createHUD(callbacks) {
 
     if (nowMs - lastMapDraw > 65) {
       lastMapDraw = nowMs;
-      drawMinimap(state, mapData);
+      drawMinimap(state, mapData, missionStatus);
     }
+    syncMissionBanner(missionStatus);
   }
 
   return {
@@ -406,6 +539,9 @@ export function createHUD(callbacks) {
     syncTraffic,
     syncSpawn,
     syncMute,
+    syncLabels,
+    renderMissionList,
+    toggleMissionsPanel,
     showToast,
     toggleHelp,
     updateFrame,

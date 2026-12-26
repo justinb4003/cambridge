@@ -1,7 +1,7 @@
 {
-  "name": "Cambridge Drive & Fly",
-  "short_name": "Cambridge 3D",
-  "description": "Drive vehicles and fly an FPV quadcopter across Open Cambridge 3D.",
+  "name": "Cambridge Driving School (CDS)",
+  "short_name": "CDS Cambridge",
+  "description": "Drive vehicles, complete university missions, and fly an FPV quadcopter across Open Cambridge 3D.",
   "start_url": "./",
   "display": "fullscreen",
   "orientation": "landscape",

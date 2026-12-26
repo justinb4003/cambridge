@@ -199,6 +199,26 @@ export function createAudioEngine() {
     screechGain.gain.setTargetAtTime(screechVol, now, 0.04);
   }
 
+  function playChime(isComplete = false) {
+    if (!ctx || muted || !master) return;
+    const now = ctx.currentTime;
+    const notes = isComplete ? [523.25, 659.25, 783.99, 1046.5] : [587.33, 880];
+    notes.forEach((hz, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      const t0 = now + idx * 0.09;
+      osc.frequency.setValueAtTime(hz, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.22, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + (isComplete ? 0.42 : 0.25));
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(t0);
+      osc.stop(t0 + 0.48);
+    });
+  }
+
   function setMuted(next) {
     muted = Boolean(next);
     if (master && ctx) {
@@ -215,6 +235,7 @@ export function createAudioEngine() {
     unlock,
     update,
     playBump,
+    playChime,
     toggleMute,
     isMuted: () => muted,
   };

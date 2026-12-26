@@ -2,8 +2,8 @@
 
 This project maintains strict open-source / public-domain provenance for every asset and module.
 
-## Original Game Code & Procedural Shaders (MIT License)
-- **Game engine, 240Hz vehicle physics, 3D city collision, camera rig, keyboard/gamepad/mobile input, post-processing shaders, particle/skid-mark FX, Web Audio synth, and procedural reflection/light sprites** (`src/`, `index.html`, `serve.py`): Original code authored for this project, licensed under the MIT License.
+## Original Game Code, Procedural Shaders & UI Artwork (MIT License)
+- **Game engine, 240Hz vehicle physics, 3D city collision, camera rig, bespoke 1st-person dashboards, campus missions & GPS router, keyboard/gamepad/mobile input, post-processing shaders, particle/skid-mark FX, Web Audio synth, and original cel-shaded title screen cover artwork** (`src/`, `index.html`, `serve.py`, `assets/ui/title-art.jpg`): Original code and artwork authored for **Cambridge Driving School (CDS)**, licensed under the MIT License.
 
 ## Third-Party 3D Vehicle & Drone Models (100% CC0 1.0 Public Domain)
 All seven playable vehicle `.glb` meshes are released under **[CC0 1.0 Universal (Public Domain Dedication)](https://creativecommons.org/publicdomain/zero/1.0/)**:

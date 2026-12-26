@@ -21,6 +21,7 @@ export function createCameraRig(camera) {
   const axisX = new T.Vector3(1, 0, 0);
   const axisY = new T.Vector3(0, 1, 0);
   let initialized = false;
+  let shakeTime = 0;
 
   function setMode(nextMode) {
     mode = nextMode === "first" ? "first" : "third";
@@ -39,6 +40,11 @@ export function createCameraRig(camera) {
   }
 
   function update(dt, spec, state, vehicleObj, lookInput, lookBack, collision) {
+    shakeTime += dt * 42;
+    const shakeAmp = (state.shakeIntensity || 0) * (mode === "first" ? 0.14 : 0.38);
+    const shakeX = shakeAmp > 0.002 ? Math.sin(shakeTime * 1.7) * shakeAmp : 0;
+    const shakeY = shakeAmp > 0.002 ? Math.cos(shakeTime * 2.3) * shakeAmp * 0.85 : 0;
+
     // Handle mouse-drag & gamepad right-stick orbit
     const hasLook =
       Math.abs(lookInput.dx) > 0.01 ||
@@ -109,17 +115,24 @@ export function createCameraRig(camera) {
         if (lookBack) camQuat.multiply(lookBackQuat);
         camera.quaternion.copy(camQuat);
       } else {
-        // Wheeled vehicle cockpit: driver seat with subtle look-into-turn & suspension bob
-        const sinY = Math.sin(state.yaw);
-        const cosY = Math.cos(state.yaw);
-        const lx = spec.fpvOffset[0];
-        const ly = spec.fpvOffset[1];
-        const lz = spec.fpvOffset[2];
-        const worldX = state.x + lx * cosY - lz * sinY;
-        const worldY = state.y - lx * sinY - lz * cosY;
-        camera.position.set(worldX, ly + (state.heave || 0), -worldY);
+        // Wheeled vehicle cockpit: driver seat anchored to sprung cab with subtle vestibular stabilization
+        const bodyObj = vehicleObj?.userData?.body;
+        if (bodyObj) {
+          localVec.set(spec.fpvOffset[0], spec.fpvOffset[1], spec.fpvOffset[2]);
+          localVec.applyMatrix4(bodyObj.matrixWorld);
+          camera.position.copy(localVec);
+        } else {
+          const sinY = Math.sin(state.yaw);
+          const cosY = Math.cos(state.yaw);
+          const lx = spec.fpvOffset[0];
+          const ly = spec.fpvOffset[1];
+          const lz = spec.fpvOffset[2];
+          const worldX = state.x + lx * cosY - lz * sinY;
+          const worldY = state.y - lx * sinY - lz * cosY;
+          camera.position.set(worldX, ly + (state.heave || 0), -worldY);
+        }
 
-        const steerLook = -state.steerAngle * 0.24;
+        const steerLook = -state.steerAngle * 0.14;
         const euler = new T.Euler(
           state.pitchLean * 0.65 - orbitPitch,
           -state.yaw + orbitYaw + steerLook + (lookBack ? Math.PI : 0),
@@ -127,6 +140,10 @@ export function createCameraRig(camera) {
           "YXZ",
         );
         camera.quaternion.setFromEuler(euler);
+        if (shakeAmp > 0.002) {
+          camera.position.x += shakeX;
+          camera.position.y += shakeY;
+        }
       }
       currentPos.copy(camera.position);
       initialized = true;
@@ -147,7 +164,7 @@ export function createCameraRig(camera) {
     const horizDist = Math.cos(orbitPitch) * dist;
 
     const targetAlt =
-      spec.category === "drone" ? state.alt + 1.2 : Math.max(3.2, (spec.height || 5) * 0.62);
+      spec.category === "drone" ? state.alt + 1.2 : (state.alt || 0) + Math.max(3.2, (spec.height || 5) * 0.62);
     desiredLook.set(
       state.x + Math.sin(state.yaw) * (spec.category === "drone" ? 6 : 8),
       targetAlt,
@@ -156,7 +173,7 @@ export function createCameraRig(camera) {
 
     let camX = state.x - Math.sin(yawView) * horizDist;
     let camY = state.y - Math.cos(yawView) * horizDist;
-    let camAlt = Math.max(2.5, (spec.category === "drone" ? state.alt : 0) + spec.chaseHeight * zoomScale + pitchH);
+    let camAlt = Math.max(2.5, (state.alt || 0) + spec.chaseHeight * zoomScale + pitchH);
 
     // Prevent buildings from blocking chase camera view
     if (collision && !lookInput.dragging) {
@@ -180,6 +197,10 @@ export function createCameraRig(camera) {
     }
 
     camera.position.copy(currentPos);
+    if (shakeAmp > 0.002) {
+      camera.position.x += shakeX;
+      camera.position.y += shakeY;
+    }
     camera.lookAt(currentLook);
   }
 

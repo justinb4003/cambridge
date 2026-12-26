@@ -13,6 +13,10 @@ import { createNavigator } from "../open-cambridge/viewer/navigation.mjs";
 import { places, streetEntry } from "../open-cambridge/viewer/places.mjs";
 import { estimateCambridgeTraffic } from "../src/traffic/demand.js";
 import { createTrafficManager } from "../src/traffic/manager.js";
+import { addMappedHedges, upgradeLowPolyShrubs } from "../src/realism.js";
+import { createRoadRouter, createRouteVisuals } from "../src/missions/router.js";
+import { CAMBRIDGE_LANDMARKS, getLandmarkById } from "../src/landmarks/labels.js";
+import { CAMBRIDGE_MISSIONS, createMissionManager } from "../src/missions/missions.js";
 
 function makeTestBuilding(x0, y0, x1, y1, heightFt = 30) {
   const ring = [x0 * 10, y0 * 10, x1 * 10, y0 * 10, x1 * 10, y1 * 10, x0 * 10, y1 * 10];
@@ -247,4 +251,293 @@ test("real Open Cambridge city data (buildings, fences, walls & trees): all 7 ve
   tm.setEnabled(false);
   assert.equal(tm.getCounts().vehicles, 0, "Disabling traffic should clear active vehicles");
   assert.equal(tm.getCounts().peds, 0, "Disabling traffic should clear active pedestrians");
+});
+
+test("all 6 wheeled vehicles have bespoke 1st-person dashboards with steering & camera seating", () => {
+  const wheeled = VEHICLES.filter((v) => v.category === "wheeled");
+  assert.equal(wheeled.length, 6);
+  const styles = new Set();
+
+  for (const spec of wheeled) {
+    const visual = createVehicleVisual(spec);
+    assert.ok(visual.cockpit?.dashGroup, `${spec.id} should have cockpit dashGroup`);
+    assert.ok(visual.cockpit?.steeringWheel, `${spec.id} should have 3D steering wheel`);
+    assert.equal(visual.cockpit.dashGroup.visible, false, `${spec.id} cockpit should start hidden in 3rd-person`);
+    styles.add(visual.cockpit.theme.style);
+
+    visual.setFirstPerson(true);
+    assert.equal(visual.cockpit.dashGroup.visible, true, `${spec.id} cockpit should appear in 1st-person`);
+
+    const state = {
+      speedMph: 48,
+      rpm: spec.peakTorqueRpm,
+      rpmNorm: 0.72,
+      gear: 3,
+      gearLabel: "3",
+      steerAngle: 0.35,
+      pitchLean: 0.02,
+      rollLean: -0.03,
+      heave: 0.05,
+      headlightsOn: true,
+      braking: true,
+      sirenOn: Boolean(spec.hasSiren),
+      isDark: true,
+      isRaining: true,
+      roadMu: 0.72,
+      streetName: "Massachusetts Ave",
+      simDate: new Date(2026, 9, 14, 17, 30),
+      yaw: 0.8,
+      x: 100,
+      y: 200,
+    };
+    visual.updateVisuals(0.05, state);
+    assert.ok(
+      visual.cockpit.steeringWheel.rotation.z < -0.5,
+      `${spec.id} steering wheel should rotate with steerAngle`,
+    );
+
+    // Steering wheel must sit comfortably forward of camera near plane (0.3 ft)
+    const wheelDistZ = spec.fpvOffset[2] - visual.cockpit.steeringWheel.position.z;
+    assert.ok(wheelDistZ > 0.8 && wheelDistZ < 2.0, `${spec.id} wheel distance should be well framed (${wheelDistZ})`);
+
+    visual.setFirstPerson(false);
+    assert.equal(visual.cockpit.dashGroup.visible, false, `${spec.id} cockpit should hide in 3rd-person`);
+  }
+
+  assert.equal(styles.size, 6, "Each of the 6 wheeled vehicles should have its own distinct dashboard style");
+});
+
+test("pedestrians stay strictly on real Cambridge GIS sidewalks and crosswalks, and hedges use lush geometry", () => {
+  const sites = JSON.parse(zlib.gunzipSync(fs.readFileSync("open-cambridge/walk/sites.dat")).toString("utf8"));
+  const streets = JSON.parse(zlib.gunzipSync(fs.readFileSync("open-cambridge/walk/streets.json.gz")));
+  const perimeters = JSON.parse(zlib.gunzipSync(fs.readFileSync("open-cambridge/walk/ancillaries.json.gz")));
+  const nav = createNavigator(streets.paths);
+  const collision = createCityCollision(sites.B, perimeters);
+
+  const scene = new T.Scene();
+  const mockWorld = { streets, nav, collision };
+  const tm = createTrafficManager(scene, mockWorld, false);
+  tm.setDateTime(new Date(2026, 4, 16, 14, 0)); // Busy Saturday afternoon
+
+  const central = nav.sample(streetEntry(nav, places.find((p) => p.id === "central")));
+  const sedanSpec = getVehicleSpec("sedan");
+  const fakePlayer = { x: central.x, y: central.y, vx: 0, vy: 0, yaw: 0, pitchVel: 0 };
+
+  let sidewalkChecks = 0;
+  let roadViolations = 0;
+  let crosswalkChecks = 0;
+
+  for (let frame = 0; frame < 360; frame++) {
+    tm.update(1 / 30, frame * 1500, sedanSpec, fakePlayer, "day");
+    for (const p of tm.getPedestrians()) {
+      if (p.mode === "crosswalk") {
+        assert.ok(p.cross, "Crosswalk pedestrian must have active crosswalk target");
+        assert.ok(tm.pedSpace.isOnSidewalk(p.cross.endX, p.cross.endY), "Crosswalk destination must be a real sidewalk");
+        crosswalkChecks++;
+      } else {
+        sidewalkChecks++;
+        if (!tm.pedSpace.isOnSidewalk(p.x, p.y) || tm.pedSpace.isOnRoad(p.x, p.y)) {
+          roadViolations++;
+        }
+      }
+    }
+  }
+
+  assert.ok(tm.getCounts().peds >= 6, `Should spawn pedestrians in Central Sq (got ${tm.getCounts().peds})`);
+  assert.ok(sidewalkChecks > 500, `Should validate many pedestrian frames (got ${sidewalkChecks})`);
+  assert.equal(roadViolations, 0, `Zero non-crosswalk pedestrians should ever step onto asphalt (got ${roadViolations})`);
+
+  // Verify lush botanical hedge cores on Hampshire St mapped hedges + low-poly shrub upgrader
+  const hedgeGroup = new T.Group();
+  let shrubCards = 0;
+  const mockFlora = { shrub: () => shrubCards++ };
+  const coreCount = addMappedHedges(mockFlora, hedgeGroup, perimeters, 3532, -2085, 355);
+  assert.ok(coreCount > 20, `Should build lush hedge cores along Hampshire St hedges (got ${coreCount})`);
+  assert.ok(shrubCards > 20, `Should emit botanical shrub foliage cards along hedges (got ${shrubCards})`);
+  const coreMesh = hedgeGroup.children.find((c) => c.name === "LushHedgeCores");
+  assert.ok(coreMesh && coreMesh.geometry.attributes.position.count > 120, "Hedge core should be high-detail smooth foliage");
+  assert.equal(coreMesh.geometry.userData.shared, true, "Shared foliage geometry should be protected from chunk disposal");
+
+  // Test low-poly landmark sphere bush upgrader (Harvard Yard / Widener)
+  const bushGroup = new T.Group();
+  const lowPolyBush = new T.InstancedMesh(new T.SphereGeometry(1, 6, 4), new T.MeshLambertMaterial(), 3);
+  const m = new T.Matrix4();
+  for (let i = 0; i < 3; i++) {
+    lowPolyBush.setMatrixAt(i, m.makeTranslation(i * 4, 2, 0));
+    lowPolyBush.setColorAt(i, new T.Color(0x4f6d34));
+  }
+  bushGroup.add(lowPolyBush);
+  upgradeLowPolyShrubs(bushGroup);
+  assert.ok(
+    lowPolyBush.geometry.attributes.position.count > 120,
+    "Low-poly 6x4 landmark green spheres should be upgraded to lush foliage",
+  );
+});
+
+test("vehicles and drone collide with light poles, street furniture, water banks, and climb 5-inch granite curbs", () => {
+  // Synthetic light pole at (0, 30), fire hydrant at (40, 30), flush grate at (80, 30),
+  // Charles River bank at y >= 100, and raised concrete sidewalk (0.39 ft) at x >= 120 with road (0.00 ft) at x < 120
+  const roadPoly = [[[1000, -500, 1200, -500, 1200, 500, 1000, 500]]];
+  const walkPoly = [[[1200, -500, 2200, -500, 2200, 500, 1200, 500]]];
+  const curbLine = [[1200, -500, 1200, 500]];
+  const waterPoly = [[[-500, 1000, 500, 1000, 500, 1600, -500, 1600]]];
+
+  const collision = createCityCollision([], null, {
+    lights: [[0, 300]], // (0, 30)
+    furniture: [
+      ["hydrant", 400, 300, 0, 1], // (40, 30)
+      ["grate", 800, 300, 0, 2], // (80, 30) - flush, should NOT block!
+    ],
+    water: waterPoly,
+    curbs: curbLine,
+    streets: { roads: roadPoly, walks: walkPoly },
+  });
+
+  // 1. Wheeled vehicle hits streetlamp pole at (0, 30)
+  const carPole = createWheeledPhysics(getVehicleSpec("sedan"), { x: 0.4, y: 0, yaw: 0 });
+  for (let i = 0; i < 120; i++) {
+    carPole.step(1 / 60, { throttle: 1, brake: 0, steer: 0, handbrake: false }, collision, 1.0);
+  }
+  assert.equal(carPole.state.lastHitKind, "lightpole", `Should hit light pole (got ${carPole.state.lastHitKind})`);
+
+  // 2. Drone at 16 ft altitude collides with the 23.5 ft light pole, but flies freely over water!
+  const drone = createDronePhysics(getVehicleSpec("drone"), { x: 0, y: 12, yaw: 0 });
+  drone.state.alt = 16;
+  const poleHit = collision.resolveDrone(0, 28, 16, 0, 29.8, 16, 0, 20, 0, 1.5);
+  assert.equal(poleHit.hit, true, "Drone at 16 ft should collide with 23.5 ft streetlamp pole");
+  const overWater = collision.resolveDrone(0, 110, 16, 0, 120, 16, 0, 20, 0, 1.5);
+  assert.equal(overWater.hit, false, "Drone should fly freely over the Charles River");
+
+  // 3. Fire hydrant blocks car; flush street grate lets car pass cleanly
+  const carHydrant = createWheeledPhysics(getVehicleSpec("sedan"), { x: 40, y: 0, yaw: 0 });
+  for (let i = 0; i < 120; i++) {
+    carHydrant.step(1 / 60, { throttle: 1, brake: 0, steer: 0, handbrake: false }, collision, 1.0);
+  }
+  assert.equal(carHydrant.state.lastHitKind, "hydrant", `Should hit fire hydrant (got ${carHydrant.state.lastHitKind})`);
+
+  const carGrate = createWheeledPhysics(getVehicleSpec("sedan"), { x: 80, y: 0, yaw: 0 });
+  for (let i = 0; i < 160; i++) {
+    carGrate.step(1 / 60, { throttle: 1, brake: 0, steer: 0, handbrake: false }, collision, 1.0);
+  }
+  assert.ok(carGrate.state.y > 45, `Car should roll cleanly over flush grate (y=${carGrate.state.y})`);
+  assert.equal(carGrate.state.lastHitKind, null, "Flush grate should not trigger solid collision");
+
+  // 4. Water seawall prevents driving into Charles River
+  const carWater = createWheeledPhysics(getVehicleSpec("suv"), { x: 0, y: 78, yaw: 0 });
+  for (let i = 0; i < 120; i++) {
+    carWater.step(1 / 60, { throttle: 1, brake: 0, steer: 0, handbrake: false }, collision, 1.0);
+  }
+  assert.ok(carWater.state.y < 100, `SUV should stop at riverbank (y=${carWater.state.y})`);
+  assert.equal(carWater.state.lastHitKind, "water", `Should register water bank stop (got ${carWater.state.lastHitKind})`);
+
+  // 5. Climbing the 5-inch granite curb from road (x=110) onto raised sidewalk (x=135)
+  assert.equal(collision.getGroundHeight(110, 0), 0);
+  assert.equal(collision.getGroundHeight(135, 0), 0.39);
+  const carCurb = createWheeledPhysics(getVehicleSpec("suv"), { x: 108, y: 0, yaw: Math.PI / 2 });
+  let maxHeaveVel = 0;
+  let sawCurb = false;
+  for (let i = 0; i < 160; i++) {
+    carCurb.step(1 / 60, { throttle: 0.65, brake: 0, steer: 0, handbrake: false }, collision, 1.0);
+    if (carCurb.state.heaveVel > maxHeaveVel) maxHeaveVel = carCurb.state.heaveVel;
+    if (carCurb.state.lastHitKind === "curb") sawCurb = true;
+  }
+  assert.ok(sawCurb, "Climbing onto raised sidewalk should register curb bump");
+  assert.ok(maxHeaveVel > 0.3, `Climbing 5-inch curb should kick suspension heave (got ${maxHeaveVel})`);
+  assert.ok(carCurb.state.alt > 0.32, `Vehicle on sidewalk should ride up at ~0.39 ft (got ${carCurb.state.alt})`);
+});
+
+test("OBB glancing wall slide glides smoothly without pinball bouncing, and GPS router + campus missions work on real streets", () => {
+  // 1. Glancing scrape along a building wall should preserve forward glide & avoid wild bounce
+  const wallBldg = makeTestBuilding(12, -20, 40, 220, 35);
+  const col = createCityCollision([wallBldg]);
+  const car = createWheeledPhysics(getVehicleSpec("sedan"), { x: 6, y: 0, yaw: 0.25 }); // angled 14 deg into wall
+  car.state.vx = Math.sin(0.25) * 45;
+  car.state.vy = Math.cos(0.25) * 45;
+  for (let i = 0; i < 60; i++) {
+    car.step(1 / 60, { throttle: 0.5, brake: 0, steer: 0, handbrake: false }, col, 1.0);
+  }
+  assert.ok(car.state.y > 28, `Glancing scrape should slide forward cleanly along building (y=${car.state.y})`);
+  assert.ok(Math.abs(car.state.yawRate) < 2.2, `Wall slide should not spin wildly (yawRate=${car.state.yawRate})`);
+
+  // 2. Real Open Cambridge road-graph A* GPS routing + 6 university missions + 24 landmarks
+  const streets = JSON.parse(zlib.gunzipSync(fs.readFileSync("open-cambridge/walk/streets.json.gz")));
+  const router = createRoadRouter(streets.paths);
+  assert.ok(router.nodeCount > 500, `Router should index Cambridge street nodes (got ${router.nodeCount})`);
+
+  const central = getLandmarkById("central_sq");
+  const widener = getLandmarkById("widener");
+  const stata = getLandmarkById("mit_stata");
+  assert.ok(central && widener && stata && CAMBRIDGE_LANDMARKS.length >= 20);
+
+  const route = router.computeRoute(central.x, central.y, widener.x, widener.y, false);
+  assert.ok(route.points.length >= 8, `Central Sq -> Widener should follow street graph (pts=${route.points.length})`);
+  assert.ok(route.distanceFt > 3000 && route.distanceFt < 9000, `Realistic Mass Ave distance (got ${Math.round(route.distanceFt)} ft)`);
+
+  // Verify all 6 education missions resolve valid landmarks, compute routes, and complete cleanly
+  const scene = new T.Scene();
+  const routeVisuals = createRouteVisuals(scene);
+  let completedResult = null;
+  let checkpointHits = 0;
+  const mm = createMissionManager(router, routeVisuals, {
+    onCheckpoint: () => checkpointHits++,
+    onComplete: (res) => {
+      completedResult = res;
+    },
+  });
+  assert.equal(CAMBRIDGE_MISSIONS.length, 6);
+  for (const m of CAMBRIDGE_MISSIONS) {
+    for (const stop of m.stops) {
+      assert.ok(getLandmarkById(stop.landmarkId), `Mission ${m.id} stop ${stop.landmarkId} must exist`);
+    }
+  }
+
+  // Play through CS50 mission checkpoints
+  const active = mm.startMission("cs50_dash", central.x, central.y, false);
+  assert.ok(active && active.route.points.length >= 2);
+  const spec = getVehicleSpec("sedan");
+  const s1 = active.stops[0];
+  mm.update(1, 2000, spec, { x: s1.x, y: s1.y, alt: 0 }, 0);
+  assert.equal(checkpointHits, 1, "Reaching stop 1 should advance checkpoint");
+  const s2 = active.stops[1];
+  mm.update(1, 4000, spec, { x: s2.x, y: s2.y, alt: 0 }, 0);
+  assert.ok(completedResult && completedResult.grade === "S", `Clean fast run should earn Honor Roll S (got ${completedResult?.grade})`);
+
+  // Custom free-roam GPS waypoint from clicking a floating label
+  mm.setCustomWaypoint(stata, central.x, central.y, false);
+  assert.equal(mm.getActiveTarget().landmarkId, "mit_stata");
+  mm.cancel();
+  assert.equal(mm.getActiveTarget(), null);
+
+  // 3. Verify right-hand lane GPS placement, zero redraws while on-route, forward trimming & off-track reroute!
+  const laneRouter = createRoadRouter(streets.paths, streets.roads);
+  const laneRoute = laneRouter.computeRoute(central.x, central.y, widener.x, widener.y, false);
+  let onRoadCount = 0;
+  for (let i = 2; i < laneRoute.points.length - 2; i++) {
+    if (laneRouter.isOnRoad(laneRoute.points[i][0], laneRoute.points[i][1])) onRoadCount++;
+  }
+  const onRoadFrac = onRoadCount / Math.max(1, laneRoute.points.length - 4);
+  assert.ok(onRoadFrac > 0.85, `Right-lane GPS route should stay cleanly inside paved Cambridge asphalt (${(onRoadFrac * 100).toFixed(1)}%)`);
+
+  const mm2 = createMissionManager(laneRouter, createRouteVisuals(scene));
+  mm2.setCustomWaypoint(widener, central.x, central.y, false);
+  const startPts = mm2.getStatus(central.x, central.y).remainingPoints.length;
+
+  // Drive cleanly along the first 12 route vertices: route MUST NOT rebuild & MUST trim forward!
+  let status = null;
+  for (let i = 1; i <= 12; i++) {
+    const pt = laneRoute.points[i];
+    status = mm2.update(0.2, i * 200, spec, { x: pt[0], y: pt[1], alt: 0, yaw: 0 }, 0);
+  }
+  assert.equal(status.routeRebuilds, 1, `Route must NOT redraw while driving on-route (rebuilds=${status.routeRebuilds})`);
+  assert.ok(
+    status.remainingPoints.length < startPts - 5,
+    `Passed route behind car must trim smoothly (${status.remainingPoints.length} < ${startPts})`,
+  );
+
+  // Drive 200 ft off-track for 1.5 seconds -> SHOULD trigger a clean single reroute!
+  const offPt = laneRoute.points[12];
+  for (let f = 0; f < 10; f++) {
+    status = mm2.update(0.2, 5000 + f * 200, spec, { x: offPt[0] + 220, y: offPt[1] + 220, alt: 0, yaw: 0 }, 0);
+  }
+  assert.equal(status.routeRebuilds, 2, `Driving way off-track should trigger a reroute (rebuilds=${status.routeRebuilds})`);
 });

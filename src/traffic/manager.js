@@ -11,6 +11,7 @@ import { FT_PER_M } from "../vehicles/specs.js";
 import { createContactShadow, createLightHaloSprite } from "../vehicles/textures.js";
 import { upgradeCityGroupToPBR } from "../realism.js";
 import { corridorDailyMotor, estimateCambridgeTraffic } from "./demand.js";
+import { createPedestrianSpace } from "./sidewalk.js";
 
 const SPAWN_MIN_FT = 140;
 const SPAWN_MAX_FT = 680;
@@ -68,7 +69,9 @@ export function createTrafficManager(scene, world, isMobile = false) {
   scene.add(root);
 
   let enabled = true;
-  let simDate = new Date(); // Default to "right now"
+  const initDate = new Date();
+  initDate.setHours(11, 0, 0, 0);
+  let simDate = initDate; // Default to today at 11:00 AM (bright daytime!)
   let currentDemand = estimateCambridgeTraffic(2187, -4507, simDate, "day");
   let lastDemandUpdate = 0;
 
@@ -81,6 +84,19 @@ export function createTrafficManager(scene, world, isMobile = false) {
   const bikes = [];
   const peds = [];
   let nextSeed = 100;
+
+  // Real City of Cambridge GIS sidewalk/footpath/roadway spatial index for tidy pedestrians
+  const pedSpace = createPedestrianSpace(world.streets || {}, world.collision);
+
+  const groundY = (x, y) =>
+    world.collision && typeof world.collision.getGroundHeight === "function"
+      ? world.collision.getGroundHeight(x, y)
+      : 0;
+
+  function posePed(actor, x, y, heading, phase) {
+    poseActor(actor, x, y, heading, phase);
+    actor.position.y = groundY(x, y);
+  }
 
   // Precompute road segments with bounding boxes, lengths & empirical daily weights
   const roadList = (world.streets?.paths || [])
@@ -345,33 +361,75 @@ export function createTrafficManager(scene, world, isMobile = false) {
     const pos = { i: road.i, d, dir };
     const s = world.nav.sample(pos);
     const heading = Math.atan2(s.dx, s.dy);
-    // Place pedestrian on left or right sidewalk alongside mapped street, clear of building footprints
-    const side = Math.random() < 0.5 ? 1 : -1;
-    const curbOffset = side * ((road.major === 0 ? 15.5 : 19.5) + Math.random() * 3.5);
-    const wx = s.x + Math.cos(heading) * curbOffset;
-    const wy = s.y - Math.sin(heading) * curbOffset;
 
+    // Locate the EXACT concrete sidewalk polygon beside this road (never in traffic lanes!)
+    let side = Math.random() < 0.5 ? 1 : -1;
+    let sw = pedSpace.findSidewalkOffset(s.x, s.y, heading, side);
+    if (!sw) {
+      side = -side;
+      sw = pedSpace.findSidewalkOffset(s.x, s.y, heading, side);
+    }
+    if (!sw) return false;
+
+    const wx = sw.x;
+    const wy = sw.y;
     const dist = Math.hypot(wx - px, wy - py);
     if (dist < 60 || dist > 520) return false;
-    if (world.collision.inside(wx, wy, 0)) return false;
 
     const actor = createActor("ped", nextSeed++);
     upgradeCityGroupToPBR(actor, false);
     root.add(actor);
     const speed = 3.6 + Math.random() * 1.7; // ~2.5-3.6 mph walking speed
     const agent = {
+      mode: "sidewalk", // "sidewalk" | "waiting_crosswalk" | "crosswalk"
       pos,
+      side,
+      absOffset: sw.absOffset,
       x: wx,
       y: wy,
       heading,
-      curbOffset,
       speed,
       cruiseSpeed: speed,
       phase: Math.random(),
       actor,
+      cross: null,
+      waitTimer: 0,
     };
-    poseActor(actor, wx, wy, heading, agent.phase);
+    posePed(actor, wx, wy, heading, agent.phase);
     peds.push(agent);
+    return true;
+  }
+
+  function isCrosswalkClear(cross, playerSpec, playerState) {
+    const midX = (cross.startX + cross.endX) * 0.5;
+    const midY = (cross.startY + cross.endY) * 0.5;
+
+    // Yield to player's moving vehicle if approaching the crosswalk
+    if (playerSpec.category === "wheeled") {
+      const dxP = midX - playerState.x;
+      const dyP = midY - playerState.y;
+      const distP = Math.hypot(dxP, dyP);
+      const pSpd = Math.hypot(playerState.vx || 0, playerState.vy || 0);
+      if (distP < 24) return false;
+      if (distP < 64 && pSpd > 3) {
+        const approach = (dxP * (playerState.vx || 0) + dyP * (playerState.vy || 0)) / (distP * pSpd);
+        if (approach > 0.35) return false;
+      }
+    }
+
+    // Yield to oncoming AI vehicles approaching the crosswalk
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      const dx = midX - v.x;
+      const dy = midY - v.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 22) return false;
+      if (dist < 56 && v.speed > 3) {
+        const vx = Math.sin(v.heading);
+        const vy = Math.cos(v.heading);
+        if ((dx * vx + dy * vy) / dist > 0.4) return false;
+      }
+    }
     return true;
   }
 
@@ -412,44 +470,112 @@ export function createTrafficManager(scene, world, isMobile = false) {
     return simDate;
   }
 
-  // Player-vs-AI vehicle physical collision (solid bump + AI stops briefly!)
+  // Exact 2D Oriented Bounding Box (OBB) SAT collision between player & AI vehicles
+  // with realistic mass-weighted momentum transfer, zero invisible circle bloat, and impact sparks!
+  const AI_MASS_LBS = {
+    ev: 3900, fastback: 3500, hatchback: 3100, suv: 4900, pickup: 5400,
+    taxi: 3600, police: 4600, van: 6400, ambulance: 11200, truck: 16500, bus: 29000,
+  };
+
+  function testOBB(ax, ay, aSin, aCos, aHL, aHW, bx, by, bSin, bCos, bHL, bHW) {
+    const dx = ax - bx;
+    const dy = ay - by;
+    // 4 separating axes: A-fwd, A-right, B-fwd, B-right
+    const axes = [
+      [aSin, aCos],
+      [aCos, -aSin],
+      [bSin, bCos],
+      [bCos, -bSin],
+    ];
+    let minOverlap = Infinity;
+    let bestNx = 0;
+    let bestNy = 0;
+    for (let k = 0; k < 4; k++) {
+      const [ux, uy] = axes[k];
+      const projA = Math.abs(aSin * ux + aCos * uy) * aHL + Math.abs(aCos * ux - aSin * uy) * aHW;
+      const projB = Math.abs(bSin * ux + bCos * uy) * bHL + Math.abs(bCos * ux - bSin * uy) * bHW;
+      const dist = dx * ux + dy * uy;
+      const overlap = projA + projB - Math.abs(dist);
+      if (overlap <= 0) return null;
+      if (overlap < minOverlap) {
+        minOverlap = overlap;
+        const sgn = dist >= 0 ? 1 : -1;
+        bestNx = ux * sgn;
+        bestNy = uy * sgn;
+      }
+    }
+    return { overlap: minOverlap, nx: bestNx, ny: bestNy };
+  }
+
   function resolvePlayerCollisions(playerSpec, playerState) {
     if (!enabled || playerSpec.category !== "wheeled") return 0;
-    const pHalfL = playerSpec.length * 0.5;
-    const pHalfW = playerSpec.width * 0.5;
-    const pRad = Math.max(pHalfW, pHalfL * 0.52);
+    const pHL = playerSpec.length * 0.48;
+    const pHW = playerSpec.width * 0.48;
+    const pSin = Math.sin(playerState.yaw);
+    const pCos = Math.cos(playerState.yaw);
+    const pRad = Math.hypot(pHL, pHW);
+    const pMass = playerSpec.massLbs || 4000;
     let maxImpact = 0;
 
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
-      const vRad = Math.max(v.width * 0.5, v.length * 0.45);
-      const minDist = pRad + vRad;
-      const dx = playerState.x - v.x;
-      const dy = playerState.y - v.y;
-      if (Math.abs(dx) > minDist || Math.abs(dy) > minDist) continue;
-      const dist = Math.hypot(dx, dy);
-      if (dist < minDist && dist > 0.001) {
-        const nx = dx / dist;
-        const ny = dy / dist;
-        const push = minDist - dist;
-        playerState.x += nx * push;
-        playerState.y += ny * push;
+      const vHL = v.length * 0.48;
+      const vHW = v.width * 0.48;
+      const broad = pRad + Math.hypot(vHL, vHW);
+      if (Math.abs(playerState.x - v.x) > broad || Math.abs(playerState.y - v.y) > broad) continue;
 
-        const vVx = Math.sin(v.heading) * v.speed;
-        const vVy = Math.cos(v.heading) * v.speed;
-        const relVx = playerState.vx - vVx;
-        const relVy = playerState.vy - vVy;
-        const vn = relVx * nx + relVy * ny;
-        if (vn < 0) {
-          const impact = -vn;
-          if (impact > maxImpact) maxImpact = impact;
-          playerState.vx -= 1.15 * vn * nx;
-          playerState.vy -= 1.15 * vn * ny;
-          playerState.pitchVel += Math.min(1.2, impact * 0.03);
-          v.speed = 0;
-          v.stoppedTimer = 2.0;
+      const vSin = Math.sin(v.heading);
+      const vCos = Math.cos(v.heading);
+      const hit = testOBB(playerState.x, playerState.y, pSin, pCos, pHL, pHW, v.x, v.y, vSin, vCos, vHL, vHW);
+      if (!hit) continue;
+
+      const vMass = AI_MASS_LBS[v.typeKey] || 4000;
+      const totalMass = pMass + vMass;
+      const pShare = vMass / totalMass; // heavier player pushes lighter AI car cleanly!
+      const vShare = pMass / totalMass;
+
+      playerState.x += hit.nx * hit.overlap * pShare;
+      playerState.y += hit.ny * hit.overlap * pShare;
+      v.x -= hit.nx * hit.overlap * vShare;
+      v.y -= hit.ny * hit.overlap * vShare;
+      v.mesh.position.set(v.x, 0, -v.y);
+
+      const vVx = vSin * v.speed;
+      const vVy = vCos * v.speed;
+      const relVx = playerState.vx - vVx;
+      const relVy = playerState.vy - vVy;
+      const vn = relVx * hit.nx + relVy * hit.ny;
+      if (vn < 0) {
+        const impact = -vn;
+        if (impact > maxImpact) maxImpact = impact;
+        const impulse = -(1.12 * vn); // low realistic restitution (0.12)
+        playerState.vx += impulse * pShare * hit.nx;
+        playerState.vy += impulse * pShare * hit.ny;
+        playerState.pitchVel += Math.min(1.0, impact * 0.025 * pShare);
+        if (impact > 8) {
+          playerState.sparkIntensity = Math.max(playerState.sparkIntensity || 0, Math.min(1, impact * 0.045));
+          playerState.sparkX = (playerState.x + v.x) * 0.5;
+          playerState.sparkY = (playerState.y + v.y) * 0.5;
+          playerState.shakeIntensity = Math.max(playerState.shakeIntensity || 0, Math.min(0.85, impact * 0.024));
         }
+        v.speed = Math.max(0, v.speed * 0.25);
+        v.stoppedTimer = 2.4;
       }
+    }
+
+    // Gentle cyclist collision & swerve-away so cyclists don't ghost through the player's car
+    for (let i = 0; i < bikes.length; i++) {
+      const b = bikes[i];
+      const broad = pRad + 2.5;
+      if (Math.abs(b.x - playerState.x) > broad || Math.abs(b.y - playerState.y) > broad) continue;
+      const hit = testOBB(b.x, b.y, 0, 1, 1.8, 1.4, playerState.x, playerState.y, pSin, pCos, pHL, pHW);
+      if (!hit) continue;
+      b.x += hit.nx * (hit.overlap + 0.5);
+      b.y += hit.ny * (hit.overlap + 0.5);
+      b.speed = 0;
+      poseActor(b.actor, b.x, b.y, b.heading, b.phase);
+      const relSpd = Math.hypot(playerState.vx, playerState.vy);
+      if (relSpd > maxImpact) maxImpact = Math.min(14, relSpd * 0.45);
     }
     return maxImpact;
   }
@@ -545,6 +671,20 @@ export function createTrafficManager(scene, world, isMobile = false) {
             }
           }
         }
+        // Yield politely to pedestrians currently crossing in a crosswalk ahead!
+        for (let j = 0; j < peds.length; j++) {
+          const p = peds[j];
+          if (p.mode !== "crosswalk") continue;
+          const dx = p.x - v.x;
+          const dy = p.y - v.y;
+          if (Math.abs(dx) > 50 || Math.abs(dy) > 50) continue;
+          const ahead = dx * sinH + dy * cosH;
+          const side = Math.abs(dx * cosH - dy * sinH);
+          const stopDist = v.length * 0.5 + 14;
+          if (ahead > 0 && ahead < stopDist + 24 && side < 12) {
+            targetSpeed = ahead < stopDist ? 0 : Math.min(targetSpeed, v.cruiseSpeed * 0.25);
+          }
+        }
       }
 
       const accelRate = targetSpeed < v.speed ? 26 : 12;
@@ -568,6 +708,7 @@ export function createTrafficManager(scene, world, isMobile = false) {
     // Update Cyclists
     for (let i = 0; i < bikes.length; i++) {
       const b = bikes[i];
+      if (b.speed < b.cruiseSpeed) b.speed = Math.min(b.cruiseSpeed, b.speed + 6 * dt);
       const s = advanceAlongNav(b, b.speed * dt);
       b.heading = Math.atan2(s.dx, s.dy);
       b.x = s.x + Math.cos(b.heading) * b.laneOffset;
@@ -576,24 +717,130 @@ export function createTrafficManager(scene, world, isMobile = false) {
       poseActor(b.actor, b.x, b.y, b.heading, b.phase);
     }
 
-    // Update Animated Sidewalk Pedestrians
+    // Update Animated Pedestrians (strictly on real GIS sidewalks & clean crosswalks!)
     for (let i = 0; i < peds.length; i++) {
       const p = peds[i];
-      // Pause if player's car comes close onto the sidewalk
-      const distP = Math.hypot(p.x - px, p.y - py);
-      const stepSpeed = playerSpec.category === "wheeled" && distP < 14 ? 0 : p.speed;
-      if (stepSpeed > 0.1) {
-        const s = advanceAlongNav(p, stepSpeed * dt);
-        p.heading = Math.atan2(s.dx, s.dy);
-        const nx = s.x + Math.cos(p.heading) * p.curbOffset;
-        const ny = s.y - Math.sin(p.heading) * p.curbOffset;
-        if (!world.collision.inside(nx, ny, 0)) {
-          p.x = nx;
-          p.y = ny;
+
+      if (p.mode === "waiting_crosswalk" && p.cross) {
+        p.waitTimer += dt;
+        p.heading = Math.atan2(p.cross.endX - p.x, p.cross.endY - p.y);
+        // Stand neatly at the curb looking across; start crossing once traffic clears
+        if (p.waitTimer >= 0.35 && (isCrosswalkClear(p.cross, playerSpec, playerState) || p.waitTimer > 7.5)) {
+          p.mode = "crosswalk";
         }
-        p.phase += (stepSpeed * dt) / 5.3;
+        posePed(p.actor, p.x, p.y, p.heading, 0);
+        continue;
       }
-      poseActor(p.actor, p.x, p.y, p.heading, p.phase);
+
+      if (p.mode === "crosswalk" && p.cross) {
+        const dx = p.cross.endX - p.x;
+        const dy = p.cross.endY - p.y;
+        const rem = Math.hypot(dx, dy);
+        if (rem < 1.5) {
+          // Arrived cleanly on the opposite concrete sidewalk! Re-attach to nearest road
+          p.x = p.cross.endX;
+          p.y = p.cross.endY;
+          p.mode = "sidewalk";
+          p.cross = null;
+          const nearPos = world.nav.nearest(p.x, p.y, {
+            dx: Math.sin(p.heading),
+            dy: Math.cos(p.heading),
+          });
+          const ns = world.nav.sample(nearPos);
+          const roadH = Math.atan2(ns.dx, ns.dy);
+          const dotDir = Math.sin(roadH) * Math.sin(p.heading) + Math.cos(roadH) * Math.cos(p.heading);
+          p.pos = { i: nearPos.i, d: nearPos.d, dir: dotDir >= 0 ? nearPos.dir : -nearPos.dir };
+          const s2 = world.nav.sample(p.pos);
+          const h2 = Math.atan2(s2.dx, s2.dy);
+          const rx = Math.cos(h2);
+          const ry = -Math.sin(h2);
+          const signedLat = (p.x - s2.x) * rx + (p.y - s2.y) * ry;
+          p.side = signedLat >= 0 ? 1 : -1;
+          p.absOffset = Math.max(9, Math.min(48, Math.abs(signedLat)));
+          p.heading = h2;
+          posePed(p.actor, p.x, p.y, p.heading, p.phase);
+          continue;
+        }
+
+        // Walk straight & briskly across the crosswalk; pause briefly if player car blocks directly ahead
+        const ux = dx / rem;
+        const uy = dy / rem;
+        p.heading = Math.atan2(ux, uy);
+        let blocked = false;
+        if (playerSpec.category === "wheeled") {
+          const dpx = px - p.x;
+          const dpy = py - p.y;
+          const aheadP = dpx * ux + dpy * uy;
+          const sideP = Math.abs(dpx * uy - dpy * ux);
+          if (aheadP > 0 && aheadP < 14 && sideP < 6.5) blocked = true;
+        }
+        if (!blocked) {
+          const step = Math.min(rem, p.speed * 1.25 * dt);
+          p.x += ux * step;
+          p.y += uy * step;
+          p.phase += step / 5.1;
+        }
+        posePed(p.actor, p.x, p.y, p.heading, blocked ? 0 : p.phase);
+        continue;
+      }
+
+      // Mode: "sidewalk" — stay strictly inside concrete sidewalk / footpath polygons!
+      const distP = Math.hypot(p.x - px, p.y - py);
+      const stepSpeed = playerSpec.category === "wheeled" && distP < 12 ? 0 : p.speed;
+      if (stepSpeed > 0.1) {
+        const distFt = stepSpeed * dt;
+        const prevPos = p.pos;
+        let nextPos = world.nav.advance(prevPos, distFt);
+        const hitEnd = nextPos.i === prevPos.i && Math.abs(nextPos.d - prevPos.d) < 0.01 && distFt > 0.05;
+
+        let moved = false;
+        if (!hitEnd && nextPos.i === prevPos.i) {
+          const s = world.nav.sample(nextPos);
+          const nextH = Math.atan2(s.dx, s.dy);
+          const sw = pedSpace.findSidewalkOffset(s.x, s.y, nextH, p.side, p.absOffset, 8);
+          if (sw) {
+            const jump = Math.hypot(sw.x - p.x, sw.y - p.y);
+            const midX = (p.x + sw.x) * 0.5;
+            const midY = (p.y + sw.y) * 0.5;
+            if (jump < 8.5 && !pedSpace.isOnRoad(midX, midY)) {
+              p.pos = nextPos;
+              p.absOffset += (sw.absOffset - p.absOffset) * Math.min(1, dt * 6);
+              const rx = Math.cos(nextH) * p.side;
+              const ry = -Math.sin(nextH) * p.side;
+              const cx = s.x + rx * p.absOffset;
+              const cy = s.y + ry * p.absOffset;
+              if (pedSpace.isOnSidewalk(cx, cy)) {
+                p.x = cx;
+                p.y = cy;
+              } else {
+                p.x = sw.x;
+                p.y = sw.y;
+                p.absOffset = sw.absOffset;
+              }
+              p.heading = nextH;
+              p.phase += distFt / 5.3;
+              moved = true;
+            }
+          }
+        }
+
+        if (!moved) {
+          // Reached a street corner or curb! Look straight ahead for a valid crosswalk to the opposite sidewalk
+          const cw = pedSpace.findCrosswalk(p.x, p.y, p.heading);
+          if (cw) {
+            p.mode = "waiting_crosswalk";
+            p.cross = cw;
+            p.waitTimer = 0;
+          } else {
+            // No crosswalk straight across — stay neatly on the sidewalk by turning back
+            p.pos = { i: prevPos.i, d: prevPos.d, dir: -prevPos.dir };
+            p.side = -p.side;
+            const revS = world.nav.sample(p.pos);
+            p.heading = Math.atan2(revS.dx, revS.dy);
+          }
+        }
+      }
+      posePed(p.actor, p.x, p.y, p.heading, stepSpeed > 0.1 ? p.phase : 0);
     }
 
     return currentDemand;
@@ -608,5 +855,7 @@ export function createTrafficManager(scene, world, isMobile = false) {
     getDateTime: () => simDate,
     getDemand: () => currentDemand,
     getCounts: () => ({ vehicles: vehicles.length, bikes: bikes.length, peds: peds.length }),
+    getPedestrians: () => peds,
+    pedSpace,
   };
 }

@@ -4,6 +4,7 @@ import * as T from "three";
 import { readCity } from "../open-cambridge/viewer/context.js";
 import { createNavigator } from "../open-cambridge/viewer/navigation.mjs";
 import { places, streetEntry } from "../open-cambridge/viewer/places.mjs";
+import furnitureObjects from "../open-cambridge/walk/furniture.json";
 import { drawGround } from "../open-cambridge/viewer/ground.js";
 import { streetMaterials } from "../open-cambridge/viewer/surfaces.js";
 import { streetscape } from "../open-cambridge/viewer/intersection.js";
@@ -27,6 +28,8 @@ import {
   setNightWindowsIntensity,
   enrichRoadMaterials,
   createStreetlamps,
+  addMappedHedges,
+  upgradeLowPolyShrubs,
 } from "./realism.js";
 
 const near = (b, x, y, r) => x + r >= b[0] && x - r <= b[2] && y + r >= b[1] && y - r <= b[3];
@@ -56,7 +59,7 @@ function disposeGroup(scene, group) {
   const matsToFree = new Set();
   group.traverse((o) => {
     if (o.isInstancedMesh) o.dispose();
-    o.geometry?.dispose();
+    if (o.geometry && !o.geometry.userData?.shared) o.geometry.dispose();
     if (o.material && !o.material.userData?.shared) {
       if (Array.isArray(o.material)) o.material.forEach((m) => matsToFree.add(m));
       else matsToFree.add(o.material);
@@ -72,7 +75,13 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
   onProgress("Loading Cambridge streets, parcels & footprints…");
   const { P, B, water, streets } = await readCity();
   const nav = createNavigator(streets.paths);
-  const collision = createCityCollision(B, streets.perimeters);
+  const collision = createCityCollision(B, streets.perimeters, {
+    lights: streets.lights,
+    furniture: furnitureObjects,
+    water,
+    curbs: streets.curbs,
+    streets,
+  });
 
   scene.background = new T.Color("#cfe6ee");
   scene.fog = new T.FogExp2("#e7e8dc", 0.0014);
@@ -174,7 +183,9 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
 
     const foundry = hasModel(foundryRow) && group.find(isFoundry);
     const study = foundry ? { building: foundry, omitVertex: oldVestibule } : null;
-    streetscape(g, streets, x, y, baseMats, foundry ? oldFence : null);
+    // Skip perimeters.js low-poly icosahedron hedges — we render lush botanical hedges below!
+    const omitPerimeter = (id, kind, path) => kind === "HEDGE" || (foundry && oldFence(id, kind, path));
+    streetscape(g, streets, x, y, baseMats, omitPerimeter);
     if (foundry) h.add(createFoundryFront());
 
     if (!surfaces.mats.glass.mat.userData.reflective) {
@@ -185,7 +196,9 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     }
 
     const pilot = addPilot(h, x, y, 520, (mat) => reflectSky(mat, lighting.windowSky));
-    houses(h, addLandmarks(h, group, false), pilot, surfaces.mats, false, streets, x, y, study);
+    // Omit ground-extruded OVHD-WALKWAY skybridges (houses.js draws them from y=0 as giant untextured white blocks over roads!)
+    const solidBuildings = group.filter((b) => b[2] !== "OVHD-WALKWAY");
+    houses(h, addLandmarks(h, solidBuildings, false), pilot, surfaces.mats, false, streets, x, y, study);
 
     // Street trees (sync exact rendered set to collision engine so every visible tree is solid!)
     const flora = greenery(T, t, 0, { castShadows: true });
@@ -196,14 +209,18 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     points.sort((a, b) => dist2(a) - dist2(b));
     const renderedTrees = points.slice(0, 145);
     for (const p of renderedTrees) flora.tree(p[0] * 0.1, -p[1] * 0.1, p[2] || 11);
+    // Lush layered botanical hedges along real mapped City of Cambridge hedge runs
+    addMappedHedges(flora, t, streets.perimeters, x, y, 355);
     flora.finish();
     lighting.tintTrees(t);
     collision.setActiveTrees(renderedTrees);
 
-    // Upgrade all streamed Open Cambridge Lambert buildings, roofs, porches & streetscapes to PBR!
+    // Upgrade all streamed Open Cambridge Lambert buildings, roofs, porches & streetscapes to PBR
+    // plus upgrade any low-poly landmark bushes (e.g. Harvard Yard / Widener) to organic foliage!
     const isDusk = currentLight === "blueHourEmber" || currentLight === "rain";
     upgradeCityGroupToPBR(g, isDusk);
     upgradeCityGroupToPBR(h, isDusk);
+    upgradeLowPolyShrubs(h);
 
     disposeGroup(scene, ground);
     disposeGroup(scene, solids);
@@ -276,6 +293,34 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     };
   }
 
+  // Real City of Cambridge, MA statutory speed limits (MGL Ch. 90 §17C):
+  // - 20 MPH Safety Zones: dense campus/square pedestrian cores & CRLS school zone
+  // - 35 MPH DCR Parkways: Memorial Dr, Alewife Brook Pkwy
+  // - 30 MPH Parkways & Bridges: Fresh Pond Pkwy, Monsignor O'Brien Hwy, Cambridge Pkwy, Bridges
+  // - 25 MPH Citywide Statutory Default: Mass Ave, Broadway, Hampshire, Cambridge St & local streets
+  const SAFETY_ZONES_20 = [
+    [-1873, -1612, 460], // Harvard Square
+    [-1080, -1350, 480], // Harvard Yard / Science Center
+    [2188, -4507, 420], // Central Square
+    [450, -1780, 420], // Cambridge Public Library / CRLS School Zone
+    [5790, -5935, 420], // MIT Stata / Vassar Campus Core
+    [5400, -7200, 420], // MIT Mass Ave / Kresge Campus Crossing
+    [7669, -5679, 380], // Kendall Square
+    [-2094, 3998, 360], // Porter Square
+    [3026, -1531, 320], // Inman Square
+  ];
+
+  function getSpeedLimitMph(streetName, x, y) {
+    const n = String(streetName || "");
+    if (/memorial\s+dr|alewife\s+brook\s+pkwy/i.test(n)) return 35;
+    if (/fresh\s+pond\s+pkwy|o.?brien\s+hwy|cambridge\s+pkwy|bridge/i.test(n)) return 30;
+    for (let i = 0; i < SAFETY_ZONES_20.length; i++) {
+      const [zx, zy, r] = SAFETY_ZONES_20[i];
+      if ((x - zx) * (x - zx) + (y - zy) * (y - zy) <= r * r) return 20;
+    }
+    return 25;
+  }
+
   function getStreetName(x, y) {
     try {
       const pos = nav.nearest(x, y);
@@ -285,6 +330,12 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
       // Ignore outside bounds
     }
     return "Cambridge, MA";
+  }
+
+  function getStreetInfo(x, y) {
+    const name = getStreetName(x, y);
+    const speedLimitMph = getSpeedLimitMph(name, x, y);
+    return { name, speedLimitMph };
   }
 
   function getMapData() {
@@ -307,6 +358,8 @@ export async function createCambridgeWorld(scene, renderer, onProgress = () => {
     getSpawnTransform,
     snapToNearestStreet,
     getStreetName,
+    getStreetInfo,
+    getSpeedLimitMph,
     getMapData,
     sun,
   };

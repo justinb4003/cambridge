@@ -205,6 +205,8 @@ export function createInputManager(targetElement = window) {
     const toggleHelp =
       touchState.actions.toggleHelp || keyJustPressed("Tab") || keyJustPressed("Slash");
     const toggleMute = touchState.actions.toggleMute || keyJustPressed("KeyM");
+    const toggleLabels = keyJustPressed("KeyB");
+    const toggleMissions = keyJustPressed("KeyJ");
     const toggleHeadlights = touchState.actions.toggleHeadlights || keyJustPressed("KeyH");
     const lookBack = keyDown("KeyV") || (gp?.btnDown(11) ?? false);
 
@@ -322,6 +324,8 @@ export function createInputManager(targetElement = window) {
       toggleHeadlights,
       toggleHelp,
       toggleMute,
+      toggleLabels,
+      toggleMissions,
       horn,
       resetVehicle,
       cycleLight,
